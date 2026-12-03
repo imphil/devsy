@@ -113,10 +113,18 @@ func (cmd *UpCmd) runInBootstrapContainer(
 		Phase: status.PhaseCloningRepository,
 		Step:  bootstrapPrepareStep,
 	}, func(ctx context.Context) error {
-		id, err := prepareBootstrapContainer(ctx, reporter, dockerCmd, env, volumeName)
+		proxy := workspaceInfo.CLIOptions.CredentialProxy
+		id, err := prepareBootstrapContainer(ctx, reporter, dockerCmd, env, volumeName, proxy)
 		containerID = id
 		if err != nil {
 			return err
+		}
+		if err := useCredentialProxy(
+			ctx,
+			bootstrapTarget{dockerCmd, env, containerID},
+			proxy,
+		); err != nil {
+			return fmt.Errorf("bootstrap container: credential proxy: %w", err)
 		}
 		if err := cmd.injectAgentIntoBootstrapContainer(
 			ctx, dockerCmd, env, containerID, workspaceInfo.InjectTimeout,
@@ -208,7 +216,9 @@ func bootstrapImage() string {
 // ghcr.io/imphil/devsy-volume-bootstrap:<tag>.
 func publishedBootstrapImage() string {
 	owner, _, _ := strings.Cut(pkgconfig.ReleaseRepo(), "/")
-	return "ghcr.io/" + strings.ToLower(owner) + "/" + bootstrapImageRepository + ":" + bootstrapImageTag()
+	return "ghcr.io/" + strings.ToLower(
+		owner,
+	) + "/" + bootstrapImageRepository + ":" + bootstrapImageTag()
 }
 
 // ensureBootstrapImage makes the bootstrap image available locally: already
@@ -222,7 +232,15 @@ func ensureBootstrapImage(
 	env []string,
 ) error {
 	image := bootstrapImage()
-	if dockerRun(ctx, dockerCmd, env, []string{"image", "inspect", image}, nil, io.Discard, io.Discard) == nil {
+	if dockerRun(
+		ctx,
+		dockerCmd,
+		env,
+		[]string{"image", "inspect", image},
+		nil,
+		io.Discard,
+		io.Discard,
+	) == nil {
 		return nil
 	}
 	if pullBootstrapImage(ctx, reporter, dockerCmd, env) == nil {
@@ -266,11 +284,27 @@ func pullBootstrapImage(
 		Phase: status.PhaseCloningRepository,
 		Step:  "downloading the helper image",
 	}, func(ctx context.Context) error {
-		if err := dockerRun(ctx, dockerCmd, env, []string{"pull", published}, nil, &output, &output); err != nil {
+		if err := dockerRun(
+			ctx,
+			dockerCmd,
+			env,
+			[]string{"pull", published},
+			nil,
+			&output,
+			&output,
+		); err != nil {
 			pullErr = fmt.Errorf("pull %s: %s: %w", published, lastLines(output.String(), 5), err)
 			return nil
 		}
-		pullErr = dockerRun(ctx, dockerCmd, env, []string{"tag", published, bootstrapImage()}, nil, &output, &output)
+		pullErr = dockerRun(
+			ctx,
+			dockerCmd,
+			env,
+			[]string{"tag", published, bootstrapImage()},
+			nil,
+			&output,
+			&output,
+		)
 		return nil
 	})
 	if pullErr != nil {
@@ -296,6 +330,7 @@ func prepareBootstrapContainer(
 	dockerCmd string,
 	env []string,
 	volumeName string,
+	proxy *provider.CredentialProxy,
 ) (string, error) {
 	localDelivery := &delivery.LocalDockerDelivery{DockerCommand: dockerCmd, Environment: env}
 	// The content volume is shared by every workspace of the same repository,
@@ -316,7 +351,9 @@ func prepareBootstrapContainer(
 	// best-effort cleanup of a leftover container from a previous failed attempt
 	_ = dockerRun(ctx, dockerCmd, env, []string{"rm", "-f", name}, nil, io.Discard, io.Discard)
 
-	containerID, err := startBootstrapContainer(ctx, dockerCmd, env, name, volumeName)
+	containerID, err := startBootstrapContainer(ctx, dockerCmd, env, bootstrapContainerSpec{
+		name: name, volumeName: volumeName, proxy: proxy,
+	})
 	if err != nil {
 		// It may have started even though its ID could not be read.
 		_ = dockerRun(
@@ -332,19 +369,32 @@ func bootstrapContainerName(volumeName string) string {
 	return volumeName + "-bootstrap"
 }
 
+// bootstrapContainerSpec describes the bootstrap container to start.
+type bootstrapContainerSpec struct {
+	name       string
+	volumeName string
+	// proxy is the workspace's credential proxy, nil without one.
+	proxy *provider.CredentialProxy
+}
+
 func startBootstrapContainer(
 	ctx context.Context,
 	dockerCmd string,
 	env []string,
-	name, volumeName string,
+	spec bootstrapContainerSpec,
 ) (string, error) {
 	var stdout bytes.Buffer
 	args := []string{
 		"run", "-d", "--rm",
-		"--name", name,
+		"--name", spec.name,
 		"--mount", fmt.Sprintf(
-			"type=volume,source=%s,target=%s", volumeName, bootstrapMountTarget,
+			"type=volume,source=%s,target=%s", spec.volumeName, bootstrapMountTarget,
 		),
+	}
+	if spec.proxy != nil {
+		// The clone goes through the workspace's credential proxy, like
+		// everything the dev container does later.
+		args = append(args, "--network", "container:"+spec.proxy.Holder)
 	}
 	args = append(args, dockerConnectionArgs(env)...)
 	args = append(args, "--entrypoint", "sleep", bootstrapImage(), "infinity")
@@ -353,9 +403,56 @@ func startBootstrapContainer(
 	// and only stdout carries the container ID.
 	var stderr bytes.Buffer
 	if err := dockerRun(ctx, dockerCmd, env, args, nil, &stdout, &stderr); err != nil {
-		return "", fmt.Errorf("%s: %w", strings.TrimSpace(stderr.String()+"\n"+stdout.String()), err)
+		return "", fmt.Errorf(
+			"%s: %w",
+			strings.TrimSpace(stderr.String()+"\n"+stdout.String()),
+			err,
+		)
 	}
 	return parseContainerID(stdout.String())
+}
+
+// useCredentialProxy prepares the bootstrap container for a workspace with a
+// credential proxy: it trusts the proxy's CA and gets the placeholders as git
+// (netrc) credentials, which the proxy replaces with the real ones. The
+// placeholders aren't secret; the real credentials never enter the container.
+// bootstrapTarget is a running bootstrap container and how to reach docker.
+type bootstrapTarget struct {
+	dockerCmd   string
+	env         []string
+	containerID string
+}
+
+func useCredentialProxy(
+	ctx context.Context,
+	target bootstrapTarget,
+	proxy *provider.CredentialProxy,
+) error {
+	if proxy == nil {
+		return nil
+	}
+	dockerCmd, env, containerID := target.dockerCmd, target.env, target.containerID
+	var stderr bytes.Buffer
+	trust := `cat >/usr/local/share/ca-certificates/devsy-credential-proxy.crt && ` +
+		`if command -v update-ca-certificates >/dev/null; then update-ca-certificates >/dev/null 2>&1; ` +
+		`else cat /usr/local/share/ca-certificates/devsy-credential-proxy.crt >>/etc/ssl/certs/ca-certificates.crt; fi`
+	if err := dockerExec(
+		ctx, dockerCmd, env, containerID, trust, strings.NewReader(proxy.CA), io.Discard, &stderr,
+	); err != nil {
+		return fmt.Errorf("trust the CA: %s: %w", strings.TrimSpace(stderr.String()), err)
+	}
+	var netrc strings.Builder
+	for _, host := range proxy.Hosts {
+		fmt.Fprintf(&netrc, "machine %s login devsy password %s\n", host.Name, host.Placeholder)
+	}
+	stderr.Reset()
+	if err := dockerExec(
+		ctx, dockerCmd, env, containerID, `umask 077 && cat >"$HOME/.netrc"`,
+		strings.NewReader(netrc.String()), io.Discard, &stderr,
+	); err != nil {
+		return fmt.Errorf("write netrc: %s: %w", strings.TrimSpace(stderr.String()), err)
+	}
+	return nil
 }
 
 // parseContainerID returns the container ID that "docker run -d" prints as

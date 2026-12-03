@@ -270,6 +270,10 @@ func (cmd *UpCmd) registerWorkspaceSecretsFlags(upCmd *cobra.Command) {
 				"accepts NAME or TYPE:SOURCE/NAME; repository-owned sources cannot bootstrap their own clone"),
 		flags.String(&cmd.GitTokenUsername, names.GitTokenUsername, "",
 			"Username for --git-token (default inferred from the repo host)"),
+		flags.String(&cmd.CredentialProxySecret, names.CredentialProxy, "",
+			"Secret holding a credential proxy configuration: a sidecar replaces placeholder "+
+				"credentials with real ones on requests to the configured hosts, so the dev container "+
+				"never holds them (docker provider only)"),
 		flags.String(&cmd.FeatureSecretsFile, names.FeatureSecretsFile, "",
 			`JSON file of feature secret values, format: {"featureId": {"optionName": "value"}}`),
 		flags.StringArray(&cmd.InitEnv, names.InitEnv, nil,

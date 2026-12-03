@@ -32,5 +32,6 @@ func NewWorkspaceCmd(globalFlags *flags.GlobalFlags) *cobra.Command {
 	cmd.AddCommand(NewPingCmd(globalFlags))
 	cmd.AddCommand(NewTroubleshootCmd(globalFlags))
 	cmd.AddCommand(NewTaskCmd(globalFlags))
+	cmd.AddCommand(NewCredentialCmd(globalFlags))
 	return cmd
 }

@@ -3,6 +3,7 @@ package docker
 import (
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/devsy-org/devsy/pkg/devcontainer/config"
 	"github.com/devsy-org/devsy/pkg/docker"
@@ -295,4 +296,51 @@ func (s *DockerDriverTestSuite) TestRunArgsBuilder_AdditionalMountReachesArgs() 
 		},
 		b.args,
 	)
+}
+
+func (s *DockerDriverTestSuite) TestRunArgsBuilderJoinsCredentialProxy() {
+	rt, err := docker.RuntimeFromName(string(docker.RuntimeDocker))
+	s.Require().NoError(err)
+	helper := &docker.DockerHelper{DockerCommand: "docker", Runtime: rt}
+	s.driver.Docker = helper
+	s.driver.CredentialProxyHolder = "devsy-ws-holder"
+	defer func() { s.driver.CredentialProxyHolder = "" }()
+	args, err := s.driver.buildRunArgs(
+		&driver.RunImageDevContainerParams{
+			ParsedConfig: &config.DevContainerConfig{
+				NonComposeBase: config.NonComposeBase{RunArgs: []string{
+					"--network", "electric-vapor-network", "--network-alias=ws",
+					"--hostname=dev.ibm.com", "--init",
+				}},
+			},
+			Options: &driver.RunOptions{Image: "alpine"},
+		},
+		helper,
+	)
+	s.Require().NoError(err)
+	joined := strings.Join(args, " ")
+	s.Contains(joined, "--init --network container:devsy-ws-holder")
+	s.NotContains(joined, "electric-vapor-network")
+	s.NotContains(joined, "--network-alias")
+	s.NotContains(joined, "--hostname")
+}
+
+func (s *DockerDriverTestSuite) TestRunArgsBuilderIgnoresAppPortWithCredentialProxy() {
+	rt, err := docker.RuntimeFromName(string(docker.RuntimeDocker))
+	s.Require().NoError(err)
+	helper := &docker.DockerHelper{DockerCommand: "docker", Runtime: rt}
+	s.driver.Docker = helper
+	s.driver.CredentialProxyHolder = "devsy-ws-holder"
+	defer func() { s.driver.CredentialProxyHolder = "" }()
+	args, err := s.driver.buildRunArgs(
+		&driver.RunImageDevContainerParams{
+			ParsedConfig: &config.DevContainerConfig{
+				NonComposeBase: config.NonComposeBase{AppPort: []string{"8080"}},
+			},
+			Options: &driver.RunOptions{Image: "alpine"},
+		},
+		helper,
+	)
+	s.Require().NoError(err)
+	s.NotContains(strings.Join(args, " "), "8080")
 }

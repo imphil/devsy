@@ -96,6 +96,75 @@ jobs:
           docker buildx imagetools create --tag "$image:$tag" \
             "$image:$tag-amd64" "$image:$tag-arm64"
 
+  # The credential proxy image (pkg/credentialproxy/image), published as
+  # ghcr.io/<owner>/devsy-credential-proxy:<tag>, where the tag is the first 12
+  # hex of the sha256 of Dockerfile, entrypoint.sh and swap.lua concatenated
+  # (credentialproxy.ImageTag). Devsy pulls it for the engine's architecture
+  # and builds it locally if it is missing, so a failure here never blocks a
+  # release. Built natively per architecture.
+  credential-proxy-image:
+    name: Publish the credential proxy image (${{ matrix.arch }})
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: build and push
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+          OWNER: ${{ github.repository_owner }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          dir=pkg/credentialproxy/image
+          image="ghcr.io/$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')/devsy-credential-proxy"
+          tag=$(cat "$dir/Dockerfile" "$dir/entrypoint.sh" "$dir/swap.lua" | sha256sum | cut -c1-12)
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+          if docker buildx imagetools inspect "$image:$tag" >/dev/null 2>&1; then
+            echo "$image:$tag exists already"
+            exit 0
+          fi
+          docker buildx build --platform "linux/$ARCH" --provenance=false \
+            --tag "$image:$tag-$ARCH" --push "$dir"
+
+  credential-proxy-image-manifest:
+    name: Publish the credential proxy image (multi-arch)
+    needs: credential-proxy-image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: combine the architectures
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          dir=pkg/credentialproxy/image
+          image="ghcr.io/$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')/devsy-credential-proxy"
+          tag=$(cat "$dir/Dockerfile" "$dir/entrypoint.sh" "$dir/swap.lua" | sha256sum | cut -c1-12)
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+          if docker buildx imagetools inspect "$image:$tag" >/dev/null 2>&1; then
+            echo "$image:$tag exists already"
+            exit 0
+          fi
+          docker buildx imagetools create --tag "$image:$tag" \
+            "$image:$tag-amd64" "$image:$tag-arm64"
+
   build-cli:
     name: Build CLI Binary on ${{ matrix.runner }}
     needs: ensure-release

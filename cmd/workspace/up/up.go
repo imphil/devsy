@@ -74,6 +74,9 @@ type UpCmd struct {
 	// source into a docker-native volume instead of a host bind mount.
 	// Creation-time only; ignored with a warning for an existing workspace.
 	CloneIntoVolume bool
+	// CredentialProxySecret names the secret with the workspace's credential
+	// proxy configuration (pkg/credentialproxy); empty runs without one.
+	CredentialProxySecret string
 	// See cmd.runDetached.
 	Detach               bool
 	InteractivePostStart bool
@@ -740,6 +743,9 @@ func (cmd *UpCmd) runDevsyUp(
 	devsyConfig *config.Config,
 	client client2.BaseWorkspaceClient,
 ) (*workspaceContext, error) {
+	if err := cmd.ensureCredentialProxy(ctx, devsyConfig, client); err != nil {
+		return nil, err
+	}
 	result, err := cmd.devsyUp(ctx, devsyConfig, client)
 	if err := validateUpResult(result, err); err != nil {
 		return nil, err

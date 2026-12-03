@@ -16,6 +16,7 @@ const (
 	CacheFrom                 = "cache-from"
 	CloneIntoVolume           = "clone-into-volume"
 	ContainerDataFolder       = "container-data-folder"
+	CredentialProxy           = "credential-proxy" //nolint:gosec // a flag name, not a credential
 	ContainerStatus           = "container-status"
 	ContainerUser             = "container-user"
 	Data                      = "data"

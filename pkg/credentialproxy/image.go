@@ -1,0 +1,141 @@
+package credentialproxy
+
+import (
+	"context"
+	"crypto/sha256"
+	"embed"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	pkgconfig "github.com/devsy-org/devsy/pkg/config"
+	"github.com/devsy-org/devsy/pkg/log"
+)
+
+// imageFiles is the recipe of the proxy image. The release workflow builds and
+// publishes it for amd64 and arm64 under the same tag (see ImageTag).
+//
+//go:embed image/Dockerfile image/entrypoint.sh image/swap.lua
+var imageFiles embed.FS
+
+// imageFileNames are hashed in this order, as the release workflow does:
+// cat Dockerfile entrypoint.sh swap.lua | sha256sum.
+var imageFileNames = []string{"Dockerfile", "entrypoint.sh", "swap.lua"}
+
+// ImageRepository names the proxy image, locally and on ghcr.io.
+const ImageRepository = "devsy-credential-proxy"
+
+// ImageTag identifies the recipe: the first 12 hex digits of the SHA-256 of
+// the image files, concatenated in imageFileNames order.
+func ImageTag() string {
+	hash := sha256.New()
+	for _, name := range imageFileNames {
+		data, err := imageFiles.ReadFile("image/" + name)
+		if err != nil {
+			panic(err) // embedded at build time
+		}
+		hash.Write(data)
+	}
+	return hex.EncodeToString(hash.Sum(nil))[:12]
+}
+
+// Image is the local name of the proxy image.
+func Image() string {
+	return ImageRepository + ":" + ImageTag()
+}
+
+// PublishedImage is where the release workflow of ReleaseRepo publishes the
+// image, e.g. ghcr.io/imphil/devsy-credential-proxy:<tag>.
+func PublishedImage() string {
+	owner, _, _ := strings.Cut(pkgconfig.ReleaseRepo(), "/")
+	return "ghcr.io/" + strings.ToLower(owner) + "/" + ImageRepository + ":" + ImageTag()
+}
+
+// EngineArchitecture returns the Docker engine's architecture as a platform
+// suffix (amd64, arm64). The proxy containers always run natively, whatever
+// platform the dev container uses (an x86 dev container under emulation on
+// Apple Silicon still gets an arm64 proxy).
+func EngineArchitecture(ctx context.Context, docker Runner) (string, error) {
+	out, err := docker.Run(ctx, []string{"version", argFormat, "{{.Server.Arch}}"}, nil)
+	if err != nil {
+		return "", fmt.Errorf("docker engine architecture: %w", err)
+	}
+	arch := strings.TrimSpace(out)
+	switch arch {
+	case "x86_64":
+		arch = "amd64"
+	case "aarch64":
+		arch = "arm64"
+	}
+	if arch == "" {
+		return "", fmt.Errorf("docker engine architecture: empty answer")
+	}
+	return arch, nil
+}
+
+// EnsureImage makes the proxy image available for the engine's architecture:
+// already there, downloaded from the release's registry, or built from the
+// embedded recipe as a last resort (needs the base image registry and the
+// Ubuntu package mirror).
+func EnsureImage(ctx context.Context, docker Runner, arch string) (string, error) {
+	image := Image()
+	if localImageMatches(ctx, docker, image, arch) {
+		return image, nil
+	}
+	err := pullImage(ctx, docker, image, arch)
+	if err == nil {
+		return image, nil
+	}
+	log.Debugf("credential proxy image %s not downloaded, building it: %v", PublishedImage(), err)
+	return image, buildImage(ctx, docker, image, arch)
+}
+
+func localImageMatches(ctx context.Context, docker Runner, image, arch string) bool {
+	out, err := docker.Run(
+		ctx,
+		[]string{argImage, argInspect, argFormat, "{{.Architecture}}", image},
+		nil,
+	)
+	return err == nil && strings.TrimSpace(out) == arch
+}
+
+func pullImage(ctx context.Context, docker Runner, image, arch string) error {
+	published := PublishedImage()
+	if _, err := docker.Run(
+		ctx,
+		[]string{"pull", argPlatform, "linux/" + arch, published},
+		nil,
+	); err != nil {
+		return err
+	}
+	_, err := docker.Run(ctx, []string{"tag", published, image}, nil)
+	return err
+}
+
+func buildImage(ctx context.Context, docker Runner, image, arch string) error {
+	dir, err := os.MkdirTemp("", "devsy-credential-proxy-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	for _, name := range imageFileNames {
+		data, err := imageFiles.ReadFile("image/" + name)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+			return err
+		}
+	}
+	args := []string{
+		"build", argPlatform, "linux/" + arch, "--tag", image,
+		argLabel, pkgconfig.DockerManagedLabel + "=" + pkgconfig.LabelValueTrue,
+		dir,
+	}
+	if _, err := docker.Run(ctx, args, nil); err != nil {
+		return fmt.Errorf("build %s: %w", image, err)
+	}
+	return nil
+}

@@ -295,6 +295,25 @@ type GitToken struct {
 	Token    string `json:"token,omitempty"`
 }
 
+// CredentialProxy is what the agent needs of a workspace's credential proxy
+// (pkg/credentialproxy), which the CLI starts before the agent runs. It holds
+// no secrets: the proxy's keys and credentials stay with the CLI.
+type CredentialProxy struct {
+	// Holder is the container whose network namespace the dev container
+	// and the volume-clone container join.
+	Holder string `json:"holder"`
+	// CA is the root certificate (PEM) the volume-clone container trusts.
+	CA string `json:"ca"`
+	// Hosts are the intercepted hosts and their placeholders.
+	Hosts []CredentialProxyHost `json:"hosts,omitempty"`
+}
+
+// CredentialProxyHost is an intercepted host and the placeholder clients send.
+type CredentialProxyHost struct {
+	Name        string `json:"name"`
+	Placeholder string `json:"placeholder"`
+}
+
 type LifecycleTerminalRequest struct {
 	ProtocolVersion uint32 `json:"protocolVersion"`
 	Nonce           string `json:"nonce"`
@@ -331,6 +350,7 @@ type CLIOptions struct {
 	SecretsMount                []string          `json:"secretsMount,omitempty"`
 	BuildSecrets                []string          `json:"buildSecrets,omitempty"`
 	GitToken                    *GitToken         `json:"gitToken,omitempty"`
+	CredentialProxy             *CredentialProxy  `json:"credentialProxy,omitempty"`
 	Secrets                     []string          `json:"secrets,omitempty"`
 	EnvVars                     []string          `json:"envVars,omitempty"`
 	BuildSecretNames            []string          `json:"buildSecretNames,omitempty"`

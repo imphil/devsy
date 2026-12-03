@@ -177,7 +177,10 @@ func (cmd *StopCmd) stopRunning(
 	if wasStopped {
 		return nil
 	}
-	return stopResources(ctx, client)
+	if err := stopResources(ctx, client); err != nil {
+		return err
+	}
+	return workspace2.StopCredentialProxy(ctx, client.WorkspaceConfig())
 }
 
 func waitForLock(ctx context.Context, client client2.BaseWorkspaceClient) error {

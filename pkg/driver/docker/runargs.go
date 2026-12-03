@@ -10,6 +10,7 @@ import (
 
 	"github.com/blang/semver/v4"
 	pkgconfig "github.com/devsy-org/devsy/pkg/config"
+	"github.com/devsy-org/devsy/pkg/credentialproxy"
 	"github.com/devsy-org/devsy/pkg/devcontainer/config"
 	"github.com/devsy-org/devsy/pkg/docker"
 	"github.com/devsy-org/devsy/pkg/driver"
@@ -72,6 +73,16 @@ func (d *dockerDriver) buildRunArgs(
 }
 
 func (b *runArgsBuilder) addPorts() error {
+	if b.driver.CredentialProxyHolder != "" {
+		if len(b.params.ParsedConfig.AppPort) > 0 {
+			log.Warnf(
+				"ignoring appPort %v: the dev container shares the credential proxy's "+
+					"network namespace, which has no published ports; use forwardPorts",
+				b.params.ParsedConfig.AppPort,
+			)
+		}
+		return nil
+	}
 	b.args = b.driver.addPortArgs(b.args, b.params.ParsedConfig)
 	return nil
 }
@@ -137,7 +148,22 @@ func (b *runArgsBuilder) addGPU() error {
 }
 
 func (b *runArgsBuilder) addRunArgs() error {
-	b.args = append(b.args, b.params.ParsedConfig.RunArgs...)
+	if b.driver.CredentialProxyHolder == "" {
+		b.args = append(b.args, b.params.ParsedConfig.RunArgs...)
+		return nil
+	}
+	// The dev container joins the credential proxy's holder: its network,
+	// host name and DNS settings are the holder's.
+	kept, ignored := credentialproxy.SplitRunArgs(b.params.ParsedConfig.RunArgs)
+	if len(ignored) > 0 {
+		log.Warnf(
+			"ignoring runArgs %s: the dev container shares the credential proxy's "+
+				"network namespace (network and hostname come from the proxy configuration)",
+			strings.Join(ignored, ", "),
+		)
+	}
+	b.args = append(b.args, kept...)
+	b.args = append(b.args, "--network", "container:"+b.driver.CredentialProxyHolder)
 	return nil
 }
 

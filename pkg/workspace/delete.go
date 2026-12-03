@@ -74,6 +74,7 @@ func Delete(ctx context.Context, opts DeleteOptions) (string, error) {
 	if err != nil {
 		return id, err
 	}
+	removeCredentialProxy(ctx, client.WorkspaceConfig())
 	return id, cleanupDeletedWorkspaceFiles(ctx, opts)
 }
 

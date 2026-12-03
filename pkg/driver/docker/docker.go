@@ -83,10 +83,15 @@ func NewDockerDriver(
 		return nil, err
 	}
 
+	credentialProxyHolder := ""
+	if proxy := workspaceInfo.CLIOptions.CredentialProxy; proxy != nil {
+		credentialProxyHolder = proxy.Holder
+	}
 	return &dockerDriver{
 		Docker:                     dockerHelper,
 		IDLabels:                   workspaceInfo.CLIOptions.IDLabels,
 		UpdateRemoteUserUIDDefault: workspaceInfo.CLIOptions.UpdateRemoteUserUIDDefault,
+		CredentialProxyHolder:      credentialProxyHolder,
 	}, nil
 }
 
@@ -95,6 +100,9 @@ type dockerDriver struct {
 	Compose                    *compose.ComposeHelper
 	IDLabels                   []string
 	UpdateRemoteUserUIDDefault string
+	// CredentialProxyHolder is the container whose network namespace the dev
+	// container joins (pkg/credentialproxy); empty without a credential proxy.
+	CredentialProxyHolder string
 }
 
 // The docker driver supports the full image, compose, docker-helper, and

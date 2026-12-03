@@ -388,6 +388,11 @@ func (r *runner) dispatchByConfigKind(
 		substitutedConfig.Config.ContainerID != "":
 		return r.runSingleContainer(ctx, params)
 	case isDockerComposeConfig(substitutedConfig.Config):
+		if r.credentialProxyHolder() != "" {
+			return nil, fmt.Errorf(
+				"the credential proxy doesn't support docker-compose dev containers",
+			)
+		}
 		if params.options.Recovery {
 			log.Warn(
 				"recovery mode is not supported for docker-compose dev containers; proceeding without it",

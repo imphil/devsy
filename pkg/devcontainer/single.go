@@ -178,6 +178,9 @@ func (r *runner) prepareContainerRecreation(
 	if err := r.applyFileSecretRecreateRequirement(details, params); err != nil {
 		return err
 	}
+	if err := r.applyCredentialProxyRecreateRequirement(details, params); err != nil {
+		return err
+	}
 	if params.options.Recreate && params.parsedConfig.Config.ContainerID != "" {
 		return fmt.Errorf("cannot recreate container not created by Devsy")
 	}
@@ -229,6 +232,37 @@ func (r *runner) applyFileSecretRecreateRequirement(
 		)
 	}
 	return r.scheduleContainerRecreation(params, "file secrets require the secure runtime mount")
+}
+
+// credentialProxyHolderLabel records the credential proxy holder a dev
+// container joined (pkg/credentialproxy); absent without a proxy.
+const credentialProxyHolderLabel = pkgconfig.ReverseDomain + ".credential-proxy.holder"
+
+func (r *runner) credentialProxyHolder() string {
+	if proxy := r.workspaceConfig.CLIOptions.CredentialProxy; proxy != nil {
+		return proxy.Holder
+	}
+	return ""
+}
+
+// applyCredentialProxyRecreateRequirement recreates a dev container whose
+// network doesn't match the requested credential proxy: a container's network
+// namespace is fixed when it is created.
+func (r *runner) applyCredentialProxyRecreateRequirement(
+	details *config.ContainerDetails,
+	params *resolveParams,
+) error {
+	if details == nil || params.options.Recreate {
+		return nil
+	}
+	want := r.credentialProxyHolder()
+	if details.Config.Labels[credentialProxyHolderLabel] == want {
+		return nil
+	}
+	if params.parsedConfig.Config.ContainerID != "" {
+		return fmt.Errorf("cannot use a credential proxy with an externally managed container")
+	}
+	return r.scheduleContainerRecreation(params, "the credential proxy changed")
 }
 
 func (r *runner) provisioningPreflightForRecreate(ctx context.Context, options UpOptions) error {
@@ -1001,6 +1035,9 @@ func (r *runner) runContainer(
 	}
 	for key, value := range wslgLabels {
 		runOptions.Labels = append(runOptions.Labels, key+"="+value)
+	}
+	if holder := r.credentialProxyHolder(); holder != "" {
+		runOptions.Labels = append(runOptions.Labels, credentialProxyHolderLabel+"="+holder)
 	}
 	runOptions.AllowRecreate = p.options.Recreate
 	runOptions.Env = r.addExtraEnvVars(runOptions.Env)
