@@ -296,29 +296,109 @@ func (p *Proxy) ensureNetwork(ctx context.Context, network string) error {
 // host name changes; the proxy goes with it (it shares the holder's network
 // namespace), and the dev container is recreated because the holder's ID
 // changes.
+// holderSettle is how long a new or restarted holder has to keep running
+// before it counts as started: one that cannot run its entrypoint stops
+// within milliseconds, while `docker start` has already succeeded.
+var holderSettle = 500 * time.Millisecond
+
 func (p *Proxy) ensureHolder(ctx context.Context, cfg *Config, image, platform string) error {
 	state, err := p.currentHolder(ctx, cfg)
 	if err != nil {
 		return err
 	}
-	switch {
-	case state == nil:
-		args := append([]string{
-			argRun, "-d", argName, p.HolderName(), argNetwork, cfg.NetworkName(),
-			argUser, holderUser, argPlatform, platform,
-			argLabel, DigestLabel + "=" + cfg.HolderDigest(),
-		}, p.labels(roleHolder)...)
-		if cfg.Hostname != "" {
-			args = append(args, "--hostname", cfg.Hostname)
+	if state != nil && !state.Running {
+		kept, err := p.restartHolder(ctx, state, image)
+		if err != nil || kept {
+			return err
 		}
-		_, err = p.Docker.Run(ctx, append(args, image, "holder"), nil)
-	case !state.Running:
-		_, err = p.Docker.Run(ctx, []string{"start", p.HolderName()}, nil)
+		state = nil
 	}
-	if err != nil {
+	if state != nil {
+		return nil
+	}
+	return p.createHolder(ctx, cfg, image, platform)
+}
+
+// restartHolder starts a stopped holder. One made from another image that no
+// longer runs (e.g. built from a recipe with CRLF line endings) is removed:
+// kept is false then, and the caller creates a new one. Its new ID makes the
+// dev container be recreated too.
+func (p *Proxy) restartHolder(
+	ctx context.Context,
+	state *containerState,
+	image string,
+) (kept bool, err error) {
+	if _, err := p.Docker.Run(ctx, []string{"start", p.HolderName()}, nil); err != nil {
+		return false, fmt.Errorf("credential proxy holder: %w", err)
+	}
+	running, err := p.holderStaysRunning(ctx)
+	if err != nil || running {
+		return running, err
+	}
+	if state.Image == image {
+		return false, p.holderStopped(ctx)
+	}
+	if err := p.Remove(ctx); err != nil {
+		return false, fmt.Errorf("credential proxy holder: %w", err)
+	}
+	return false, nil
+}
+
+func (p *Proxy) createHolder(ctx context.Context, cfg *Config, image, platform string) error {
+	args := append([]string{
+		argRun, "-d", argName, p.HolderName(), argNetwork, cfg.NetworkName(),
+		argUser, holderUser, argPlatform, platform,
+		argLabel, DigestLabel + "=" + cfg.HolderDigest(),
+	}, p.labels(roleHolder)...)
+	if cfg.Hostname != "" {
+		args = append(args, "--hostname", cfg.Hostname)
+	}
+	if _, err := p.Docker.Run(ctx, append(args, image, "holder"), nil); err != nil {
 		return fmt.Errorf("credential proxy holder: %w", err)
 	}
-	return nil
+	running, err := p.holderStaysRunning(ctx)
+	if err != nil || running {
+		return err
+	}
+	return p.holderStopped(ctx)
+}
+
+// holderStaysRunning reports whether the holder still runs a moment after
+// it was started.
+func (p *Proxy) holderStaysRunning(ctx context.Context) (bool, error) {
+	select {
+	case <-ctx.Done():
+		return false, ctx.Err()
+	case <-time.After(holderSettle):
+	}
+	state, err := p.inspect(ctx, p.HolderName())
+	if err != nil {
+		return false, err
+	}
+	return state != nil && state.Running, nil
+}
+
+// holderStopped is the error for a holder that stopped right after it was
+// started, with what Docker knows about why.
+func (p *Proxy) holderStopped(ctx context.Context) error {
+	out, err := p.Docker.Run(ctx, []string{
+		argContainer, argInspect, argFormat, "{{.State.ExitCode}}|{{.State.Error}}", p.HolderName(),
+	}, nil)
+	detail := ""
+	if err == nil {
+		code, reason, _ := strings.Cut(strings.TrimSpace(out), "|")
+		detail = " (exit code " + code
+		if reason != "" {
+			detail += ": " + reason
+		}
+		detail += ")"
+	}
+	return fmt.Errorf(
+		"credential proxy holder %s stopped right after it was started%s; `docker logs %s` shows its output",
+		p.HolderName(),
+		detail,
+		p.HolderName(),
+	)
 }
 
 func (p *Proxy) ensureProxy(ctx context.Context, cfg *Config, image, platform string) error {

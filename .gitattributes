@@ -1,0 +1,4 @@
+# Every text file is checked out with LF, also on Windows: the release
+# builds embed shell scripts and Dockerfiles (go:embed), and image tags are
+# hashes of them. No file here needs CRLF.
+* text=auto eol=lf

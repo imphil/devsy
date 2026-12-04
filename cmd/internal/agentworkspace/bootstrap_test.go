@@ -1,6 +1,7 @@
 package agentworkspace
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -93,12 +94,16 @@ func TestLastLines(t *testing.T) {
 
 func TestPublishedBootstrapImage(t *testing.T) {
 	// The release workflow tags the image with the first 12 hex digits of
-	// sha256(bootstrap.Dockerfile); the embedded recipe must be that file.
+	// sha256(bootstrap.Dockerfile) with LF line endings; the embedded recipe
+	// must be that file, also in a checkout with CRLF (Windows).
 	file, err := os.ReadFile("bootstrap.Dockerfile")
 	if err != nil {
 		t.Fatal(err)
 	}
-	sum := sha256.Sum256(file)
+	if strings.Contains(bootstrapDockerfile, "\r") {
+		t.Fatal("the embedded recipe contains a carriage return")
+	}
+	sum := sha256.Sum256(bytes.ReplaceAll(file, []byte("\r"), nil))
 	tag := hex.EncodeToString(sum[:])[:12]
 	if bootstrapImageTag() != tag {
 		t.Fatalf("tag %s, want %s", bootstrapImageTag(), tag)

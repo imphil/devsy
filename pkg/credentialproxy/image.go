@@ -1,6 +1,7 @@
 package credentialproxy
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"embed"
@@ -24,6 +25,22 @@ var imageFiles embed.FS
 // cat Dockerfile entrypoint.sh swap.lua | sha256sum.
 var imageFileNames = []string{"Dockerfile", "entrypoint.sh", "swap.lua"}
 
+// recipeFile returns an embedded image file with LF line endings. A Windows
+// checkout may have converted them to CRLF: the tag would then differ from
+// the published image's, and the locally built entrypoint would not run
+// under /bin/sh.
+func recipeFile(name string) ([]byte, error) {
+	data, err := imageFiles.ReadFile("image/" + name)
+	if err != nil {
+		return nil, err
+	}
+	return lf(data), nil
+}
+
+func lf(data []byte) []byte {
+	return bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
+}
+
 // ImageRepository names the proxy image, locally and on ghcr.io.
 const ImageRepository = "devsy-credential-proxy"
 
@@ -32,7 +49,7 @@ const ImageRepository = "devsy-credential-proxy"
 func ImageTag() string {
 	hash := sha256.New()
 	for _, name := range imageFileNames {
-		data, err := imageFiles.ReadFile("image/" + name)
+		data, err := recipeFile(name)
 		if err != nil {
 			panic(err) // embedded at build time
 		}
@@ -121,7 +138,7 @@ func buildImage(ctx context.Context, docker Runner, image, arch string) error {
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 	for _, name := range imageFileNames {
-		data, err := imageFiles.ReadFile("image/" + name)
+		data, err := recipeFile(name)
 		if err != nil {
 			return err
 		}

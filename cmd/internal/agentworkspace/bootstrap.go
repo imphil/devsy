@@ -39,8 +39,13 @@ import (
 // base (bash, git, common tools) plus the same packages, among them a docker
 // CLI able to talk to the daemon dockerConnectionArgs wires in.
 //
+// Line endings are normalized to LF: a Windows checkout may have converted
+// the file to CRLF, and the image tag (bootstrapImageTag) has to match the
+// one the release workflow computes from the LF file.
+var bootstrapDockerfile = strings.ReplaceAll(bootstrapDockerfileAsEmbedded, "\r\n", "\n")
+
 //go:embed bootstrap.Dockerfile
-var bootstrapDockerfile string
+var bootstrapDockerfileAsEmbedded string
 
 const (
 	// bootstrapImageRepository names the bootstrap image, locally and on

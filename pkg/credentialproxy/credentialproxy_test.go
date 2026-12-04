@@ -1,16 +1,21 @@
 package credentialproxy
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"io"
 	"math/big"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -234,6 +239,38 @@ func TestImageTagIsStable(t *testing.T) {
 	}
 }
 
+// The tag is what the release workflow computes from the LF files (cat ... |
+// sha256sum), also when this checkout has CRLF line endings (Windows).
+func TestImageTagMatchesReleaseWorkflow(t *testing.T) {
+	hash := sha256.New()
+	for _, name := range imageFileNames {
+		// The recipe files next to this test, not user input.
+		data, err := os.ReadFile(filepath.Join("image", name)) //nolint:gosec
+		if err != nil {
+			t.Fatal(err)
+		}
+		hash.Write(bytes.ReplaceAll(data, []byte("\r"), nil))
+	}
+	if want := hex.EncodeToString(hash.Sum(nil))[:12]; ImageTag() != want {
+		t.Fatalf("ImageTag() = %s, release workflow computes %s", ImageTag(), want)
+	}
+}
+
+func TestRecipeFilesHaveLFLineEndings(t *testing.T) {
+	if got := string(lf([]byte("#!/bin/sh\r\nset -eu\r\n"))); got != "#!/bin/sh\nset -eu\n" {
+		t.Fatalf("lf: got %q", got)
+	}
+	for _, name := range imageFileNames {
+		data, err := recipeFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.ContainsRune(data, '\r') {
+			t.Fatalf("%s contains a carriage return", name)
+		}
+	}
+}
+
 type RunArgsSuite struct{ suite.Suite }
 
 func TestRunArgsSuite(t *testing.T) {
@@ -280,6 +317,11 @@ type fakeDocker struct {
 	stdin   map[string]string
 	answer  func(args []string) (string, error)
 	missing map[string]bool
+	// stopped containers are not running; exits ones stop right after every
+	// start (a broken entrypoint). images overrides a container's image.
+	stopped map[string]bool
+	exits   map[string]bool
+	images  map[string]string
 }
 
 func (f *fakeDocker) Run(_ context.Context, args []string, stdin io.Reader) (string, error) {
@@ -310,6 +352,7 @@ func TestProxySuite(t *testing.T) {
 
 func (s *ProxySuite) SetupSuite() {
 	s.pki = newTestPKI(s.T())
+	holderSettle = 0
 }
 
 func (s *ProxySuite) TestEnsureFromScratch() {
@@ -381,6 +424,40 @@ func (s *ProxySuite) TestEnsureRecreatesHolderOnNewHostname() {
 	s.Contains(commands, "--hostname "+testHostname)
 }
 
+func (s *ProxySuite) TestEnsureReplacesStoppedHolderOfAnotherImage() {
+	cfg := s.pki.config(s.T(), "github.ibm.com")
+	docker := s.newWorld(cfg)
+	docker.missing = map[string]bool{}
+	// Built from a broken recipe: it stops whenever it is started.
+	docker.stopped["devsy-ws-holder"] = true
+	docker.exits["devsy-ws-holder"] = true
+	docker.images["devsy-ws-holder"] = ImageRepository + ":broken"
+	docker.answer = healOnRun(docker, docker.answer)
+	proxy := &Proxy{Docker: docker, WorkspaceID: "ws"}
+	_, err := proxy.Ensure(context.Background(), cfg, map[string]string{
+		testGitHubCredential: testBasic,
+	})
+	s.Require().NoError(err)
+	commands := strings.Join(docker.commands(), "\n")
+	s.Contains(commands, "start devsy-ws-holder")
+	s.Contains(commands, "rm --force devsy-ws-holder\n")
+	s.Contains(commands, "run -d --name devsy-ws-holder")
+}
+
+func (s *ProxySuite) TestEnsureReportsHolderThatStops() {
+	cfg := s.pki.config(s.T(), "github.ibm.com")
+	docker := s.newWorld(cfg)
+	docker.exits["devsy-ws-holder"] = true
+	proxy := &Proxy{Docker: docker, WorkspaceID: "ws"}
+	_, err := proxy.Ensure(context.Background(), cfg, map[string]string{
+		testGitHubCredential: testBasic,
+	})
+	s.Require().Error(err)
+	s.Contains(err.Error(), "devsy-ws-holder stopped right after it was started (exit code 2)")
+	s.NotContains(strings.Join(docker.commands(), "\n"), "run -d --name devsy-ws-proxy",
+		"no proxy without a running holder")
+}
+
 func (s *ProxySuite) TestSyncNeedsRunningProxy() {
 	docker := s.newWorld(s.pki.config(s.T(), "github.ibm.com"))
 	proxy := &Proxy{Docker: docker, WorkspaceID: "ws"}
@@ -404,9 +481,13 @@ func (s *ProxySuite) TestRemoveWithoutProxyDoesNothing() {
 // newWorld simulates an engine with nothing of the workspace yet. Existing
 // containers (once missing is cleared) run cfg.
 func (s *ProxySuite) newWorld(cfg *Config) *fakeDocker {
-	f := &fakeDocker{stdin: map[string]string{}, missing: map[string]bool{
-		"devsy-ws-holder": true, "devsy-ws-proxy": true,
-	}}
+	f := &fakeDocker{
+		stdin: map[string]string{},
+		missing: map[string]bool{
+			"devsy-ws-holder": true, "devsy-ws-proxy": true,
+		},
+		stopped: map[string]bool{}, exits: map[string]bool{}, images: map[string]string{},
+	}
 	digests := map[string]string{
 		"devsy-ws-holder": cfg.HolderDigest(), "devsy-ws-proxy": cfg.Digest(),
 	}
@@ -416,11 +497,19 @@ func (s *ProxySuite) newWorld(cfg *Config) *fakeDocker {
 			return "arm64\n", nil
 		case argContainer:
 			name := args[len(args)-1]
+			if strings.Contains(strings.Join(args, " "), "{{.State.ExitCode}}") {
+				return "2|\n", nil
+			}
 			return f.inspect(name, digests[name])
 		case argRun:
 			f.created(args)
+		case "start":
+			name := args[len(args)-1]
+			f.stopped[name] = f.exits[name]
 		case argRm:
-			f.missing[args[len(args)-1]] = true
+			name := args[len(args)-1]
+			f.missing[name] = true
+			delete(f.images, name)
 		}
 		return "", nil
 	}
@@ -431,13 +520,40 @@ func (f *fakeDocker) inspect(name, digest string) (string, error) {
 	if f.missing[name] {
 		return "", errors.New("Error: No such container: " + name)
 	}
-	return "id-" + name + "|true|" + Image() + "|" + digest + "\n", nil
+	image := Image()
+	if f.images[name] != "" {
+		image = f.images[name]
+	}
+	running := "true"
+	if f.stopped[name] {
+		running = "false"
+	}
+	return "id-" + name + "|" + running + "|" + image + "|" + digest + "\n", nil
 }
 
 func (f *fakeDocker) created(args []string) {
 	for i, arg := range args {
 		if arg == argName && i+1 < len(args) {
 			delete(f.missing, args[i+1])
+			f.stopped[args[i+1]] = f.exits[args[i+1]]
 		}
+	}
+}
+
+// healOnRun makes containers created by `docker run` (the current image)
+// run normally.
+func healOnRun(
+	f *fakeDocker,
+	next func([]string) (string, error),
+) func([]string) (string, error) {
+	return func(args []string) (string, error) {
+		if args[0] == argRun {
+			for i, arg := range args {
+				if arg == argName && i+1 < len(args) {
+					f.exits[args[i+1]] = false
+				}
+			}
+		}
+		return next(args)
 	}
 }
