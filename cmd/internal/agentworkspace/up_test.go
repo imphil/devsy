@@ -494,3 +494,27 @@ func TestInvalidDockerManagementFailsBeforeInitialization(t *testing.T) {
 		})
 	}
 }
+
+// The agent in a volume clone's bootstrap container stands in for the host:
+// its initializeCommand and image pulls get the CLI's Docker logins even when
+// they are kept out of the dev container.
+func TestHostDockerCredentials(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		inject  types.StrBool
+		mounted bool
+		want    bool
+	}{
+		{"forwarding on", "true", false, true},
+		{"forwarding off", "false", false, false},
+		{"forwarding unset", "", false, false},
+		{"bootstrap container, forwarding off", "false", true, true},
+		{"bootstrap container, forwarding on", "true", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := &provider.AgentWorkspaceInfo{ContentVolumeMounted: tc.mounted}
+			info.Agent.InjectDockerCredentials = tc.inject
+			assert.Equal(t, tc.want, hostDockerCredentials(info))
+		})
+	}
+}

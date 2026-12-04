@@ -83,10 +83,11 @@ var ContextOptions = []ContextOption{
 		Enum:    []string{BoolTrue, BoolFalse},
 	},
 	{
-		Name:        ContextOptionSSHInjectDockerCredentials,
-		Description: "Specifies if Devsy should inject docker credentials into the workspace",
-		Default:     BoolTrue,
-		Enum:        []string{BoolTrue, BoolFalse},
+		Name: ContextOptionSSHInjectDockerCredentials,
+		Description: "Specifies if Devsy should inject docker credentials into the workspace. " +
+			"The initializeCommand has the host's either way, also in a volume clone",
+		Default: BoolTrue,
+		Enum:    []string{BoolTrue, BoolFalse},
 	},
 	{
 		Name:        ContextOptionSSHInjectGitCredentials,

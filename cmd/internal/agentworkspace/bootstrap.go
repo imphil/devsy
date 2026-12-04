@@ -659,11 +659,15 @@ func runNestedWorkspaceUp(
 			stdin io.WriteCloser,
 			stdout io.Reader,
 		) (*config2.Result, error) {
+			// The nested agent stands in for the host (see
+			// hostDockerCredentials): its initializeCommand and image pulls
+			// get this process's Docker logins, whatever
+			// InjectDockerCredentials says about the dev container.
 			return tunnelserver.RunUpServer(ctx, tunnelserver.UpSpec{
 				Reader:                 stdout,
 				Writer:                 stdin,
 				AllowGitCredentials:    p.workspaceInfo.Agent.InjectGitCredentials == pkgconfig.BoolTrue,
-				AllowDockerCredentials: p.workspaceInfo.Agent.InjectDockerCredentials == pkgconfig.BoolTrue,
+				AllowDockerCredentials: true,
 				Workspace:              p.workspaceInfo.Workspace,
 				Options:                nestedUpServerOptions(p),
 			})

@@ -927,7 +927,7 @@ type credentialsConfig struct {
 }
 
 func configureCredentials(ctx context.Context, cfg credentialsConfig) (string, string, error) {
-	if cfg.workspaceInfo.Agent.InjectDockerCredentials != config.BoolTrue &&
+	if !hostDockerCredentials(cfg.workspaceInfo) &&
 		cfg.workspaceInfo.Agent.InjectGitCredentials != config.BoolTrue {
 		return "", "", nil
 	}
@@ -964,10 +964,20 @@ func configureCredentials(ctx context.Context, cfg credentialsConfig) (string, s
 	return dockerCredentials, gitCredentials, nil
 }
 
+// hostDockerCredentials reports whether this agent's own Docker calls use the
+// CLI's Docker logins (through the tunnel). The agent in a volume clone's
+// bootstrap container always does: it stands in for the host, running the
+// repository's initializeCommand and pulling and building the images, all of
+// which have the host's logins without a volume clone. InjectDockerCredentials
+// governs only the dev container there; RunSetupServer checks it on its own.
+func hostDockerCredentials(info *provider.AgentWorkspaceInfo) bool {
+	return info.Agent.InjectDockerCredentials == config.BoolTrue || info.ContentVolumeMounted
+}
+
 // configureDockerCredentials sets up the docker credential helper machine when
 // requested, returning the resulting credentials string (empty when disabled).
 func configureDockerCredentials(cfg credentialsConfig, serverPort int) (string, error) {
-	if cfg.workspaceInfo.Agent.InjectDockerCredentials != config.BoolTrue {
+	if !hostDockerCredentials(cfg.workspaceInfo) {
 		return "", nil
 	}
 	return dockercredentials.ConfigureCredentialsMachine(cfg.workspaceInfo.Origin, serverPort)
