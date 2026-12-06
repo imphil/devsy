@@ -165,19 +165,19 @@ jobs:
           docker buildx imagetools create --tag "$image:$tag" \
             "$image:$tag-amd64" "$image:$tag-arm64"
 
+  # All CLI binaries are cross-compiled on Linux (CGO_ENABLED=0, see
+  # .goreleaser.yml): no waiting for macOS runners, and every binary embeds
+  # files from an LF checkout (a Windows checkout embedded CRLF).
   build-cli:
-    name: Build CLI Binary on ${{ matrix.runner }}
+    name: Build CLI Binary for ${{ matrix.goos }}
     needs: ensure-release
     permissions:
       contents: write
     strategy:
       matrix:
-        include:
-          - runner: ubuntu-latest
-          - runner: macos-latest
-          - runner: windows-latest
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: ${{ matrix.runner == 'windows-latest' && 40 || 20 }}
+        goos: [linux, darwin, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -189,13 +189,7 @@ jobs:
 
       - name: get operating system lowercase
         id: os
-        shell: bash
-        run: |
-          OS=$(echo "${{ runner.os }}" | tr '[:upper:]' '[:lower:]')
-          if [ "$OS" == "macos" ]; then
-            OS="darwin"
-          fi
-          echo "runner_os=$OS" >> "$GITHUB_OUTPUT"
+        run: echo "runner_os=${{ matrix.goos }}" >> "$GITHUB_OUTPUT"
 
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
         with:
@@ -223,9 +217,12 @@ jobs:
           files: |
             dist/devsy-${{ steps.os.outputs.runner_os }}_*/devsy-${{ steps.os.outputs.runner_os }}-*
 
+  # Off in this fork unless the repository variable DEVSY_BUILD_DESKTOP is
+  # "true": only the CLI is used. The jobs after it are skipped with it.
   build-desktop:
     name: Build Desktop App (${{ matrix.name }})
     needs: build-cli
+    if: vars.DEVSY_BUILD_DESKTOP == 'true'
     permissions:
       contents: write
     strategy:
