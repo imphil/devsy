@@ -4,11 +4,17 @@ import (
 	"context"
 	"os"
 	"os/user"
+	"runtime"
 	"time"
 )
 
+// lingerApplies: only rootless Podman on a Linux host stops with the login
+// session. On macOS and Windows, Podman runs in a machine, whose user has
+// linger; the host has no systemd to ask.
+var lingerApplies = runtime.GOOS == "linux"
+
 func (r *DockerHelper) LingerWarning(ctx context.Context) string {
-	if !r.IsPodman() {
+	if !lingerApplies || !r.IsPodman() {
 		return ""
 	}
 

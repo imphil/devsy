@@ -9,9 +9,9 @@ import (
 
 func withoutLinger(t *testing.T) {
 	t.Helper()
-	original := lingerDir
-	lingerDir = t.TempDir()
-	t.Cleanup(func() { lingerDir = original })
+	original, applies := lingerDir, lingerApplies
+	lingerDir, lingerApplies = t.TempDir(), true
+	t.Cleanup(func() { lingerDir, lingerApplies = original, applies })
 }
 
 func TestLingerWarning_ProbeFailureDoesNotWarn(t *testing.T) {
@@ -52,6 +52,20 @@ func TestLingerWarning_RootlessWithoutLingerWarns(t *testing.T) {
 
 	h := &DockerHelper{DockerCommand: bin}
 	assert.NotEmpty(t, h.LingerWarning(context.Background()))
+}
+
+// On macOS and Windows, Podman runs in a machine: no warning.
+func TestLingerWarning_PodmanMachineDoesNotWarn(t *testing.T) {
+	withoutLinger(t)
+	lingerApplies = false
+	bin := writeScript(t, t.TempDir(), "podman-fake", "#!/bin/sh\n"+
+		"case \"$1\" in\n"+
+		"  --version) echo \"podman version 4.0.0\" ;;\n"+
+		"  *) echo true ;;\n"+
+		"esac\n")
+
+	h := &DockerHelper{DockerCommand: bin}
+	assert.Empty(t, h.LingerWarning(context.Background()))
 }
 
 func TestLingerWarning_NonPodmanDoesNotWarn(t *testing.T) {
