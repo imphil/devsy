@@ -27,7 +27,7 @@ func (cmd *UpCmd) ensureCredentialProxy(
 	}
 	proxy := workspace2.CredentialProxy(client.WorkspaceConfig())
 	if proxy == nil {
-		return fmt.Errorf("--credential-proxy needs the docker provider")
+		return fmt.Errorf("--credential-proxy needs the docker or podman provider")
 	}
 	resolver, err := secrets.NewResolverForConfig(devsyConfig, cmd.unlockOptions())
 	if err != nil {

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -78,6 +79,43 @@ func ResolveDockerCommand(
 	}
 
 	return DefaultDockerCommand
+}
+
+// LocalEngine is how Devsy reaches the container engine of a workspace whose
+// provider runs containers on this computer with the docker driver (the
+// docker and podman providers): the CLI and the environment the provider
+// configures for it.
+type LocalEngine struct {
+	Command string
+	Env     []string
+}
+
+// ResolveLocalEngine returns the workspace's local engine, or false when its
+// provider runs containers elsewhere or with another driver.
+func ResolveLocalEngine(workspace *provider2.Workspace) (LocalEngine, bool) {
+	if workspace == nil || workspace.Context == "" {
+		return LocalEngine{}, false
+	}
+	providerConfig, err := provider2.LoadProviderConfig(
+		workspace.Context,
+		workspace.Provider.Name,
+	)
+	if err != nil {
+		log.Debugf("load the configuration of provider %s: %v", workspace.Provider.Name, err)
+		return LocalEngine{}, false
+	}
+	agent := providerConfig.Agent
+	if !agent.IsDockerDriver() || agent.Local != config.BoolTrue {
+		return LocalEngine{}, false
+	}
+	engine := LocalEngine{Command: ResolveDockerCommand(workspace, "")}
+	for _, name := range slices.Sorted(maps.Keys(agent.Docker.Env)) {
+		// Unset options expand to "": leave those variables to the environment.
+		if value := expandWithOptions(agent.Docker.Env[name], workspace.Provider.Options); value != "" {
+			engine.Env = append(engine.Env, name+"="+value)
+		}
+	}
+	return engine, true
 }
 
 func expandWithOptions(s string, options map[string]config.OptionValue) string {

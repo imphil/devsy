@@ -8,17 +8,17 @@ import (
 	provider2 "github.com/devsy-org/devsy/pkg/provider"
 )
 
-// dockerProviderName is the only provider with credential proxies.
-const dockerProviderName = "docker"
-
 // CredentialProxy returns the credential proxy of a workspace, or nil when
-// its provider can't have one. Whether it exists is up to the proxy's state.
+// its provider can't have one: the proxy runs next to the dev container on the
+// local engine of the docker or podman provider. Whether it exists is up to
+// the proxy's state.
 func CredentialProxy(workspace *provider2.Workspace) *credentialproxy.Proxy {
-	if workspace == nil || workspace.Provider.Name != dockerProviderName {
+	engine, ok := ResolveLocalEngine(workspace)
+	if !ok {
 		return nil
 	}
 	return &credentialproxy.Proxy{
-		Docker:      credentialproxy.CommandRunner{Command: ResolveDockerCommand(workspace, "")},
+		Docker:      credentialproxy.CommandRunner{Command: engine.Command, Env: engine.Env},
 		WorkspaceID: workspace.ID,
 	}
 }
