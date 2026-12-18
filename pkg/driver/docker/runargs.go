@@ -73,7 +73,7 @@ func (d *dockerDriver) buildRunArgs(
 }
 
 func (b *runArgsBuilder) addPorts() error {
-	if b.driver.CredentialProxyHolder != "" {
+	if b.driver.CredentialProxy != nil {
 		if len(b.params.ParsedConfig.AppPort) > 0 {
 			log.Warnf(
 				"ignoring appPort %v: the dev container shares the credential proxy's "+
@@ -113,6 +113,18 @@ func (b *runArgsBuilder) addPrivileged() error {
 }
 
 func (b *runArgsBuilder) addPodmanArgs() error {
+	if proxy := b.driver.CredentialProxy; proxy != nil && proxy.SharedUserNamespace {
+		// The holder's user namespace (keep-id) replaces the dev container's
+		// own; addRunArgs joins it.
+		if options := b.params.Options; options.Userns != "" ||
+			len(options.UidMap) > 0 || len(options.GidMap) > 0 {
+			log.Warnf(
+				"ignoring the user namespace options: the dev container shares the " +
+					"credential proxy's user namespace (keep-id)",
+			)
+		}
+		return nil
+	}
 	b.args = append(b.args, b.driver.getPodmanArgs(b.params.Options, b.params.ParsedConfig)...)
 	return nil
 }
@@ -148,22 +160,26 @@ func (b *runArgsBuilder) addGPU() error {
 }
 
 func (b *runArgsBuilder) addRunArgs() error {
-	if b.driver.CredentialProxyHolder == "" {
+	proxy := b.driver.CredentialProxy
+	if proxy == nil {
 		b.args = append(b.args, b.params.ParsedConfig.RunArgs...)
 		return nil
 	}
 	// The dev container joins the credential proxy's holder: its network,
-	// host name and DNS settings are the holder's.
-	kept, ignored := credentialproxy.SplitRunArgs(b.params.ParsedConfig.RunArgs)
+	// host name and DNS settings are the holder's, and under rootless Podman
+	// its user namespace too.
+	kept, ignored := credentialproxy.SplitRunArgs(
+		b.params.ParsedConfig.RunArgs, proxy.SharedUserNamespace,
+	)
 	if len(ignored) > 0 {
 		log.Warnf(
 			"ignoring runArgs %s: the dev container shares the credential proxy's "+
-				"network namespace (network and hostname come from the proxy configuration)",
+				"namespaces (network and hostname come from the proxy configuration)",
 			strings.Join(ignored, ", "),
 		)
 	}
 	b.args = append(b.args, kept...)
-	b.args = append(b.args, "--network", "container:"+b.driver.CredentialProxyHolder)
+	b.args = append(b.args, proxy.JoinArgs()...)
 	return nil
 }
 

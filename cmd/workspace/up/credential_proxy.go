@@ -38,10 +38,10 @@ func (cmd *UpCmd) ensureCredentialProxy(
 		return err
 	}
 	log.Infof("starting the credential proxy for %d host(s)", len(cfg.Hosts))
-	holder, err := proxy.Ensure(ctx, cfg, values)
+	started, err := proxy.Ensure(ctx, cfg, values)
 	if err != nil {
 		return err
 	}
-	cmd.CredentialProxy = credentialproxy.Runtime(cfg, holder)
+	cmd.CredentialProxy = credentialproxy.Runtime(cfg, started)
 	return nil
 }

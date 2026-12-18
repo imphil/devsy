@@ -43,7 +43,7 @@ type ContainerDetails struct {
 	Config                  ContainerDetailsConfig `json:"Config"`
 	Mounts                  []ContainerMount       `json:"Mounts,omitempty"`
 	// HostConfig.Tmpfs lists --tmpfs mounts (Docker) or every tmpfs (Podman).
-	HostConfig ContainerDetailsHostConfig `json:"HostConfig,omitempty"`
+	HostConfig ContainerDetailsHostConfig `json:"HostConfig,omitzero"`
 }
 
 // ContainerDetailsHostConfig is the part of inspect's HostConfig Devsy reads.

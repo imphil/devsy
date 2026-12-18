@@ -8,6 +8,7 @@ import (
 	"github.com/devsy-org/devsy/pkg/devcontainer/config"
 	"github.com/devsy-org/devsy/pkg/docker"
 	"github.com/devsy-org/devsy/pkg/driver"
+	"github.com/devsy-org/devsy/pkg/provider"
 )
 
 const (
@@ -303,8 +304,8 @@ func (s *DockerDriverTestSuite) TestRunArgsBuilderJoinsCredentialProxy() {
 	s.Require().NoError(err)
 	helper := &docker.DockerHelper{DockerCommand: "docker", Runtime: rt}
 	s.driver.Docker = helper
-	s.driver.CredentialProxyHolder = "devsy-ws-holder"
-	defer func() { s.driver.CredentialProxyHolder = "" }()
+	s.driver.CredentialProxy = &provider.CredentialProxy{Holder: testHolder}
+	defer func() { s.driver.CredentialProxy = nil }()
 	args, err := s.driver.buildRunArgs(
 		&driver.RunImageDevContainerParams{
 			ParsedConfig: &config.DevContainerConfig{
@@ -325,13 +326,45 @@ func (s *DockerDriverTestSuite) TestRunArgsBuilderJoinsCredentialProxy() {
 	s.NotContains(joined, "--hostname")
 }
 
+const testHolder = "devsy-ws-holder"
+
+// Rootless Podman: the dev container joins the holder's user and UTS
+// namespaces instead of getting keep-id of its own.
+func (s *DockerDriverTestSuite) TestRunArgsBuilderSharesUserNamespaceWithCredentialProxy() {
+	rt, err := docker.RuntimeFromName(string(docker.RuntimePodman))
+	s.Require().NoError(err)
+	helper := &docker.DockerHelper{DockerCommand: "podman", Runtime: rt}
+	s.driver.Docker = helper
+	s.driver.CredentialProxy = &provider.CredentialProxy{
+		Holder: testHolder, SharedUserNamespace: true,
+	}
+	defer func() { s.driver.CredentialProxy = nil }()
+	args, err := s.driver.buildRunArgs(
+		&driver.RunImageDevContainerParams{
+			ParsedConfig: &config.DevContainerConfig{
+				DevContainerConfigBase: config.DevContainerConfigBase{RemoteUser: "dev"},
+				NonComposeBase: config.NonComposeBase{
+					RunArgs: []string{"--userns=keep-id:uid=1000", "--init"},
+				},
+			},
+			Options: &driver.RunOptions{Image: "alpine", User: "dev"},
+		},
+		helper,
+	)
+	s.Require().NoError(err)
+	joined := strings.Join(args, " ")
+	s.Contains(joined, "--init --network container:devsy-ws-holder "+
+		"--userns container:devsy-ws-holder --uts container:devsy-ws-holder")
+	s.NotContains(joined, "keep-id")
+}
+
 func (s *DockerDriverTestSuite) TestRunArgsBuilderIgnoresAppPortWithCredentialProxy() {
 	rt, err := docker.RuntimeFromName(string(docker.RuntimeDocker))
 	s.Require().NoError(err)
 	helper := &docker.DockerHelper{DockerCommand: "docker", Runtime: rt}
 	s.driver.Docker = helper
-	s.driver.CredentialProxyHolder = "devsy-ws-holder"
-	defer func() { s.driver.CredentialProxyHolder = "" }()
+	s.driver.CredentialProxy = &provider.CredentialProxy{Holder: testHolder}
+	defer func() { s.driver.CredentialProxy = nil }()
 	args, err := s.driver.buildRunArgs(
 		&driver.RunImageDevContainerParams{
 			ParsedConfig: &config.DevContainerConfig{

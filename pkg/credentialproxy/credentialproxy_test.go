@@ -230,13 +230,16 @@ func (s *ConfigSuite) TestCredentialFilesNeedEveryValue() {
 	s.Len(files, 2)
 }
 
-// One query for both engines: Docker answers Architecture, Podman host.arch.
-func TestEngineArchitecture(t *testing.T) {
-	for answer, want := range map[string]string{
-		`{"Architecture":"x86_64","OSType":"linux"}`:                "amd64",
-		`{"Architecture":"aarch64"}`:                                "arm64",
-		`{"host":{"arch":"amd64","security":{"rootless":true}}}`:    "amd64",
-		`{"host":{"arch":"arm64"},"store":{"graphDriverName":"x"}}`: "arm64",
+// One query for both engines: Docker answers Architecture, Podman host.arch
+// and host.security.rootless.
+func TestEngineInfo(t *testing.T) {
+	for answer, want := range map[string]Engine{
+		`{"Architecture":"x86_64","OSType":"linux"}`:                     {Arch: "amd64"},
+		`{"Architecture":"aarch64","SecurityOptions":["name=rootless"]}`: {Arch: "arm64"},
+		`{"host":{"arch":"amd64","security":{"rootless":true}}}`: {
+			Arch: "amd64", SharedUserNamespace: true,
+		},
+		`{"host":{"arch":"arm64","security":{"rootless":false}}}`: {Arch: "arm64"},
 	} {
 		docker := &fakeDocker{answer: func(args []string) (string, error) {
 			if strings.Join(args, " ") != "info --format {{json .}}" {
@@ -244,9 +247,9 @@ func TestEngineArchitecture(t *testing.T) {
 			}
 			return answer, nil
 		}}
-		got, err := EngineArchitecture(context.Background(), docker)
+		got, err := EngineInfo(context.Background(), docker)
 		if err != nil || got != want {
-			t.Errorf("%s: got %q, %v; want %q", answer, got, err, want)
+			t.Errorf("%s: got %+v, %v; want %+v", answer, got, err, want)
 		}
 	}
 }
@@ -311,7 +314,7 @@ func (s *RunArgsSuite) TestDropsNamespaceOptions() {
 		"--add-host=a:1.2.3.4",
 		testInit,
 		"-e", "A=1",
-	})
+	}, false)
 	s.Equal([]string{"--cap-add=SYS_PTRACE", testInit, "-e", "A=1"}, kept)
 	s.Equal([]string{
 		"--network " + testSharedNetwork, "--network-alias=ws", "--hostname dev.ibm.com",
@@ -319,15 +322,26 @@ func (s *RunArgsSuite) TestDropsNamespaceOptions() {
 	}, ignored)
 }
 
+func (s *RunArgsSuite) TestDropsUserNamespaceOptionsWhenShared() {
+	args := []string{"--userns=keep-id:uid=1000", "--uidmap", "0:1:1", "--uts=host", testInit}
+	kept, ignored := SplitRunArgs(args, true)
+	s.Equal([]string{testInit}, kept)
+	s.Equal([]string{"--userns=keep-id:uid=1000", "--uidmap 0:1:1", "--uts=host"}, ignored)
+
+	kept, ignored = SplitRunArgs(args, false)
+	s.Equal(args, kept)
+	s.Empty(ignored)
+}
+
 func (s *RunArgsSuite) TestKeepsEverythingElse() {
 	args := []string{"--privileged", "--shm-size=1g", "--device", "/dev/fuse", "-v", "a:/b"}
-	kept, ignored := SplitRunArgs(args)
+	kept, ignored := SplitRunArgs(args, false)
 	s.Equal(args, kept)
 	s.Empty(ignored)
 }
 
 func (s *RunArgsSuite) TestTrailingFlagWithoutValue() {
-	kept, ignored := SplitRunArgs([]string{testInit, "--network"})
+	kept, ignored := SplitRunArgs([]string{testInit, "--network"}, false)
 	s.Equal([]string{testInit}, kept)
 	s.Equal([]string{argNetwork}, ignored)
 }
@@ -344,6 +358,8 @@ type fakeDocker struct {
 	stopped map[string]bool
 	exits   map[string]bool
 	images  map[string]string
+	// info is the engine's answer to info (Docker on arm64 by default).
+	info string
 }
 
 func (f *fakeDocker) Run(_ context.Context, args []string, stdin io.Reader) (string, error) {
@@ -383,13 +399,13 @@ func (s *ProxySuite) TestEnsureFromScratch() {
 	cfg.Hostname = testHostname
 	docker := s.newWorld(cfg)
 	proxy := &Proxy{Docker: docker, WorkspaceID: "ws"}
-	holder, err := proxy.Ensure(
+	started, err := proxy.Ensure(
 		context.Background(),
 		cfg,
 		map[string]string{testGitHubCredential: testBasic},
 	)
 	s.Require().NoError(err)
-	s.Equal("id-devsy-ws-holder", holder)
+	s.Equal(Started{Holder: "id-devsy-ws-holder"}, started)
 
 	commands := strings.Join(docker.commands(), "\n")
 	s.Contains(commands, "network inspect "+testSharedNetwork)
@@ -414,6 +430,39 @@ func (s *ProxySuite) TestEnsureFromScratch() {
 		}
 	}
 	s.Equal("/run/credential-proxy/ready", last[len(last)-1])
+}
+
+// Rootless Podman: the holder runs with keep-id, and the proxy and the
+// redirect join its user namespace.
+func (s *ProxySuite) TestEnsureSharesUserNamespaceUnderRootlessPodman() {
+	cfg := s.pki.config(s.T(), "github.ibm.com")
+	docker := s.newWorld(cfg)
+	docker.info = `{"host":{"arch":"amd64","security":{"rootless":true}}}`
+	proxy := &Proxy{Docker: docker, WorkspaceID: "ws"}
+	started, err := proxy.Ensure(
+		context.Background(),
+		cfg,
+		map[string]string{testGitHubCredential: testBasic},
+	)
+	s.Require().NoError(err)
+	s.Equal(Started{Holder: "id-devsy-ws-holder", SharedUserNamespace: true}, started)
+
+	var holder, proxyRun, redirect string
+	for _, call := range docker.calls {
+		line := strings.Join(call, " ")
+		switch {
+		case strings.HasSuffix(line, " holder"):
+			holder = line
+		case strings.HasSuffix(line, " proxy"):
+			proxyRun = line
+		case strings.HasSuffix(line, " redirect"):
+			redirect = line
+		}
+	}
+	s.Contains(holder, "--userns keep-id")
+	s.Contains(holder, "--platform linux/amd64")
+	s.Contains(proxyRun, "--userns container:devsy-ws-holder")
+	s.Contains(redirect, "--userns container:devsy-ws-holder")
 }
 
 func (s *ProxySuite) TestEnsureRecreatesProxyOnNewConfiguration() {
@@ -516,6 +565,9 @@ func (s *ProxySuite) newWorld(cfg *Config) *fakeDocker {
 	f.answer = func(args []string) (string, error) {
 		switch args[0] {
 		case "info":
+			if f.info != "" {
+				return f.info, nil
+			}
 			return `{"Architecture":"aarch64"}`, nil
 		case argImage:
 			return "arm64\n", nil

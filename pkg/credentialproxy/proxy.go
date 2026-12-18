@@ -91,6 +91,18 @@ func (r CommandRunner) Run(ctx context.Context, args []string, stdin io.Reader) 
 type Proxy struct {
 	Docker      Runner
 	WorkspaceID string
+
+	// engine is set by Ensure.
+	engine Engine
+}
+
+// Started is a running proxy as the dev container joins it.
+type Started struct {
+	// Holder is the holder's container ID. A new ID means the holder was
+	// recreated, and so has to be the dev container.
+	Holder string
+	// SharedUserNamespace: see provider.CredentialProxy.
+	SharedUserNamespace bool
 }
 
 // runDirOptions are the proxy's tmpfs options, in a form Docker and Podman
@@ -108,33 +120,40 @@ func (p *Proxy) ProxyName() string { return "devsy-" + p.WorkspaceID + "-proxy" 
 // Ensure starts the workspace's holder and proxy (creating them if needed),
 // writes the configuration and credentials into the proxy, and applies the
 // redirect rule. values maps each credential's secret name to its
-// Authorization header value. It returns the holder's container ID, which the
-// dev container joins with --network container:<holder>; a new ID means the
-// holder was recreated, and so has to be the dev container.
-func (p *Proxy) Ensure(ctx context.Context, cfg *Config, values map[string]string) (string, error) {
+// Authorization header value. It returns how the dev container joins the
+// holder.
+func (p *Proxy) Ensure(
+	ctx context.Context,
+	cfg *Config,
+	values map[string]string,
+) (Started, error) {
 	files, err := p.allFiles(cfg, values)
 	if err != nil {
-		return "", err
+		return Started{}, err
 	}
-	arch, err := EngineArchitecture(ctx, p.Docker)
+	p.engine, err = EngineInfo(ctx, p.Docker)
 	if err != nil {
-		return "", err
+		return Started{}, err
 	}
-	image, err := EnsureImage(ctx, p.Docker, arch)
+	image, err := EnsureImage(ctx, p.Docker, p.engine.Arch)
 	if err != nil {
-		return "", err
+		return Started{}, err
 	}
-	platform := "linux/" + arch
+	platform := "linux/" + p.engine.Arch
 	if err := p.startContainers(ctx, cfg, image, platform); err != nil {
-		return "", err
+		return Started{}, err
 	}
 	if err := p.configure(ctx, files); err != nil {
-		return "", err
+		return Started{}, err
 	}
 	if err := p.redirect(ctx, image, platform); err != nil {
-		return "", err
+		return Started{}, err
 	}
-	return p.holderID(ctx)
+	holder, err := p.holderID(ctx)
+	if err != nil {
+		return Started{}, err
+	}
+	return Started{Holder: holder, SharedUserNamespace: p.engine.SharedUserNamespace}, nil
 }
 
 // Sync writes the current credentials into the running proxy. A proxy that
@@ -229,6 +248,15 @@ func (p *Proxy) Status(ctx context.Context) (string, error) {
 	}
 }
 
+// joinUserns makes the proxy and the redirect join the holder's user
+// namespace (rootless Podman, see provider.CredentialProxy).
+func (p *Proxy) joinUserns() []string {
+	if !p.engine.SharedUserNamespace {
+		return nil
+	}
+	return []string{"--userns", "container:" + p.HolderName()}
+}
+
 func (p *Proxy) holderID(ctx context.Context) (string, error) {
 	holder, err := p.inspect(ctx, p.HolderName())
 	if err != nil {
@@ -271,11 +299,11 @@ func (p *Proxy) configure(ctx context.Context, files map[string]string) error {
 }
 
 func (p *Proxy) redirect(ctx context.Context, image, platform string) error {
-	if _, err := p.Docker.Run(ctx, []string{
+	args := append([]string{
 		argRun, "--rm", argNetwork, "container:" + p.HolderName(),
 		"--cap-add", "NET_ADMIN", argUser, "0:0", argPlatform, platform,
-		image, "redirect",
-	}, nil); err != nil {
+	}, p.joinUserns()...)
+	if _, err := p.Docker.Run(ctx, append(args, image, "redirect"), nil); err != nil {
 		return fmt.Errorf("credential proxy redirect: %w", err)
 	}
 	return nil
@@ -359,6 +387,9 @@ func (p *Proxy) createHolder(ctx context.Context, cfg *Config, image, platform s
 	if cfg.Hostname != "" {
 		args = append(args, "--hostname", cfg.Hostname)
 	}
+	if p.engine.SharedUserNamespace {
+		args = append(args, "--userns", "keep-id")
+	}
 	if _, err := p.Docker.Run(ctx, append(args, image, "holder"), nil); err != nil {
 		return fmt.Errorf("credential proxy holder: %w", err)
 	}
@@ -421,6 +452,7 @@ func (p *Proxy) ensureProxy(ctx context.Context, cfg *Config, image, platform st
 			"--tmpfs", RunDir + ":" + runDirOptions,
 			argLabel, DigestLabel + "=" + cfg.Digest(),
 		}, p.labels(roleProxy)...)
+		args = append(args, p.joinUserns()...)
 		_, err = p.Docker.Run(ctx, append(args, image, "proxy"), nil)
 	case !state.Running:
 		_, err = p.Docker.Run(ctx, []string{"start", p.ProxyName()}, nil)

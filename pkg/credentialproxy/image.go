@@ -71,25 +71,45 @@ func PublishedImage() string {
 	return "ghcr.io/" + strings.ToLower(owner) + "/" + ImageRepository + ":" + ImageTag()
 }
 
-// EngineArchitecture returns the engine's architecture as a platform suffix
-// (amd64, arm64). The proxy containers always run natively, whatever platform
-// the dev container uses (an x86 dev container under emulation on Apple
-// Silicon still gets an arm64 proxy).
-//
-// One query for Docker and Podman: Docker's info has Architecture (x86_64),
-// Podman's has host.arch (amd64); encoding/json matches the keys regardless
-// of case.
-func EngineArchitecture(ctx context.Context, docker Runner) (string, error) {
+// engineInfo is the part of Docker's and Podman's info that EngineInfo reads.
+type engineInfo struct {
+	Architecture string
+	Host         engineHost
+}
+
+type engineHost struct {
+	Arch     string
+	Security engineSecurity
+}
+
+type engineSecurity struct {
+	Rootless bool
+}
+
+// Engine is what the proxy needs to know about the container engine.
+type Engine struct {
+	// Arch is the engine's architecture as a platform suffix (amd64, arm64).
+	// The proxy containers always run natively, whatever platform the dev
+	// container uses (an x86 dev container under emulation on Apple Silicon
+	// still gets an arm64 proxy).
+	Arch string
+	// SharedUserNamespace is set for rootless Podman: see
+	// provider.CredentialProxy.SharedUserNamespace.
+	SharedUserNamespace bool
+}
+
+// EngineInfo asks the engine with one query that Docker and Podman both
+// answer. Docker's info has Architecture (x86_64); Podman's has host.arch
+// (amd64) and host.security.rootless. encoding/json matches the keys
+// regardless of case.
+func EngineInfo(ctx context.Context, docker Runner) (Engine, error) {
 	out, err := docker.Run(ctx, []string{"info", argFormat, "{{json .}}"}, nil)
 	if err != nil {
-		return "", fmt.Errorf("engine architecture: %w", err)
+		return Engine{}, fmt.Errorf("container engine: %w", err)
 	}
-	var info struct {
-		Architecture string
-		Host         struct{ Arch string }
-	}
+	var info engineInfo
 	if err := json.Unmarshal([]byte(out), &info); err != nil {
-		return "", fmt.Errorf("engine architecture: %w", err)
+		return Engine{}, fmt.Errorf("container engine: %w", err)
 	}
 	arch := info.Host.Arch
 	if arch == "" {
@@ -102,9 +122,9 @@ func EngineArchitecture(ctx context.Context, docker Runner) (string, error) {
 		arch = "arm64"
 	}
 	if arch == "" {
-		return "", fmt.Errorf("engine architecture: empty answer")
+		return Engine{}, fmt.Errorf("container engine: no architecture in its info")
 	}
-	return arch, nil
+	return Engine{Arch: arch, SharedUserNamespace: info.Host.Security.Rootless}, nil
 }
 
 // EnsureImage makes the proxy image available for the engine's architecture:

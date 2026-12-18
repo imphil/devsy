@@ -48,8 +48,12 @@ func Load(
 }
 
 // Runtime is what the agent needs to know about the running proxy.
-func Runtime(cfg *Config, holder string) *provider.CredentialProxy {
-	runtime := &provider.CredentialProxy{Holder: holder, CA: cfg.CA}
+func Runtime(cfg *Config, started Started) *provider.CredentialProxy {
+	runtime := &provider.CredentialProxy{
+		Holder:              started.Holder,
+		CA:                  cfg.CA,
+		SharedUserNamespace: started.SharedUserNamespace,
+	}
 	for _, host := range cfg.Hosts {
 		runtime.Hosts = append(runtime.Hosts, provider.CredentialProxyHost{
 			Name: host.Name, Placeholder: host.Placeholder,

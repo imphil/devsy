@@ -399,7 +399,7 @@ func startBootstrapContainer(
 	if spec.proxy != nil {
 		// The clone goes through the workspace's credential proxy, like
 		// everything the dev container does later.
-		args = append(args, "--network", "container:"+spec.proxy.Holder)
+		args = append(args, spec.proxy.JoinArgs()...)
 	}
 	args = append(args, dockerConnectionArgs(env)...)
 	args = append(args, "--entrypoint", "sleep", bootstrapImage(), "infinity")

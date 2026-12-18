@@ -111,7 +111,10 @@ func ResolveLocalEngine(workspace *provider2.Workspace) (LocalEngine, bool) {
 	engine := LocalEngine{Command: ResolveDockerCommand(workspace, "")}
 	for _, name := range slices.Sorted(maps.Keys(agent.Docker.Env)) {
 		// Unset options expand to "": leave those variables to the environment.
-		if value := expandWithOptions(agent.Docker.Env[name], workspace.Provider.Options); value != "" {
+		if value := expandWithOptions(
+			agent.Docker.Env[name],
+			workspace.Provider.Options,
+		); value != "" {
 			engine.Env = append(engine.Env, name+"="+value)
 		}
 	}

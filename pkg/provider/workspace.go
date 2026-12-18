@@ -306,6 +306,24 @@ type CredentialProxy struct {
 	CA string `json:"ca"`
 	// Hosts are the intercepted hosts and their placeholders.
 	Hosts []CredentialProxyHost `json:"hosts,omitempty"`
+	// SharedUserNamespace is set for rootless Podman. Its keep-id containers
+	// each get a user namespace of their own, and a container can mount sysfs
+	// only in a network namespace its own user namespace owns. So the holder
+	// runs with keep-id, as the dev container would, and the containers that
+	// join its network namespace join its user namespace too.
+	SharedUserNamespace bool `json:"sharedUserNamespace,omitempty"`
+}
+
+// JoinArgs are the run options with which a container joins the holder: its
+// network namespace and, with SharedUserNamespace, its user and UTS
+// namespaces. Docker shares the host name along with the network namespace;
+// Podman only with the UTS namespace, and Docker has no option for it.
+func (p *CredentialProxy) JoinArgs() []string {
+	args := []string{"--network", "container:" + p.Holder}
+	if p.SharedUserNamespace {
+		args = append(args, "--userns", "container:"+p.Holder, "--uts", "container:"+p.Holder)
+	}
+	return args
 }
 
 // CredentialProxyHost is an intercepted host and the placeholder clients send.

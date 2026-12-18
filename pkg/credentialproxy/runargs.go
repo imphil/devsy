@@ -16,28 +16,35 @@ var (
 		"--add-host", "--mac-address", "--link", "--ip", "--ip6", "--link-local-ip",
 	}
 	ignoredBoolFlags = []string{"-P", "--publish-all"}
+	// With a shared user namespace (rootless Podman), the user namespace and
+	// the host name's UTS namespace are the holder's as well.
+	ignoredUsernsFlags = []string{
+		"--userns", "--uidmap", "--gidmap", "--subuidname", "--subgidname", "--uts",
+	}
 )
 
 // SplitRunArgs drops the options from a dev container's runArgs that Docker
-// refuses once the dev container shares the holder's network namespace. It
-// returns the remaining arguments and the dropped ones, to warn about: the
-// author of devcontainer.json didn't plan for the proxy, and the container
-// may work without them.
-func SplitRunArgs(args []string) (kept, ignored []string) {
+// refuses once the dev container shares the holder's network namespace, and
+// with sharedUserns the user namespace options. It returns the remaining
+// arguments and the dropped ones, to warn about: the author of
+// devcontainer.json didn't plan for the proxy, and the container may work
+// without them.
+func SplitRunArgs(args []string, sharedUserns bool) (kept, ignored []string) {
+	withValue := ignoredFlagsWithValue
+	if sharedUserns {
+		withValue = slices.Concat(withValue, ignoredUsernsFlags)
+	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		name, _, hasValue := strings.Cut(arg, "=")
 		switch {
-		case slices.Contains(ignoredBoolFlags, name):
+		case slices.Contains(ignoredBoolFlags, name), isAttachedShortFlag(arg):
 			ignored = append(ignored, arg)
-		case slices.Contains(ignoredFlagsWithValue, name):
+		case slices.Contains(withValue, name):
 			if !hasValue && i+1 < len(args) {
-				ignored = append(ignored, arg+" "+args[i+1])
+				arg += " " + args[i+1]
 				i++
-			} else {
-				ignored = append(ignored, arg)
 			}
-		case isAttachedShortFlag(arg):
 			ignored = append(ignored, arg)
 		default:
 			kept = append(kept, arg)
