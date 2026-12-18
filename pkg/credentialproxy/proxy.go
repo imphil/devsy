@@ -93,6 +93,12 @@ type Proxy struct {
 	WorkspaceID string
 }
 
+// runDirOptions are the proxy's tmpfs options, in a form Docker and Podman
+// both accept (Podman has no uid=/gid= for tmpfs, Docker no U). Only uid 101
+// runs in the proxy container, and it writes with umask 077, so its files are
+// 0600 regardless.
+const runDirOptions = "mode=1777"
+
 // HolderName is the container that owns the workspace's network namespace.
 func (p *Proxy) HolderName() string { return "devsy-" + p.WorkspaceID + "-holder" }
 
@@ -412,7 +418,7 @@ func (p *Proxy) ensureProxy(ctx context.Context, cfg *Config, image, platform st
 			argRun, "-d", argName, p.ProxyName(),
 			argNetwork, "container:" + p.HolderName(),
 			argUser, proxyUser, argPlatform, platform,
-			"--tmpfs", RunDir + ":uid=101,gid=101,mode=0700",
+			"--tmpfs", RunDir + ":" + runDirOptions,
 			argLabel, DigestLabel + "=" + cfg.Digest(),
 		}, p.labels(roleProxy)...)
 		_, err = p.Docker.Run(ctx, append(args, image, "proxy"), nil)

@@ -18,15 +18,8 @@ func hasTerminalSecretEnvironmentMount(details *config.ContainerDetails) bool {
 }
 
 func hasTmpfsMountAt(details *config.ContainerDetails, target string) bool {
-	if details == nil {
-		return false
-	}
-	for _, mount := range details.Mounts {
-		if filepath.Clean(mount.Destination) == filepath.Clean(target) {
-			return mount.Type == driver.MountTypeTmpfs
-		}
-	}
-	return false
+	mountType, ok := mountAt(details, target)
+	return ok && mountType == driver.MountTypeTmpfs
 }
 
 // needsSecretFileMountMigration reports whether the container lacks a mount
@@ -38,15 +31,29 @@ func needsSecretFileMountMigration(details *config.ContainerDetails, secretsMoun
 }
 
 func hasMountAt(details *config.ContainerDetails, target string) bool {
+	_, ok := mountAt(details, target)
+	return ok
+}
+
+// mountAt returns the type of the container's mount at target. Inspect lists
+// --mount mounts in Mounts and --tmpfs mounts in HostConfig.Tmpfs (Docker);
+// Podman lists every tmpfs only in HostConfig.Tmpfs.
+func mountAt(details *config.ContainerDetails, target string) (string, bool) {
 	if details == nil {
-		return false
+		return "", false
 	}
+	target = filepath.Clean(target)
 	for _, mount := range details.Mounts {
-		if filepath.Clean(mount.Destination) == filepath.Clean(target) {
-			return true
+		if filepath.Clean(mount.Destination) == target {
+			return mount.Type, true
 		}
 	}
-	return false
+	for destination := range details.HostConfig.Tmpfs {
+		if filepath.Clean(destination) == target {
+			return driver.MountTypeTmpfs, true
+		}
+	}
+	return "", false
 }
 
 // hasMountTarget reports whether mounts (to be created) include target.

@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"os"
@@ -229,6 +230,27 @@ func (s *ConfigSuite) TestCredentialFilesNeedEveryValue() {
 	s.Len(files, 2)
 }
 
+// One query for both engines: Docker answers Architecture, Podman host.arch.
+func TestEngineArchitecture(t *testing.T) {
+	for answer, want := range map[string]string{
+		`{"Architecture":"x86_64","OSType":"linux"}`:                "amd64",
+		`{"Architecture":"aarch64"}`:                                "arm64",
+		`{"host":{"arch":"amd64","security":{"rootless":true}}}`:    "amd64",
+		`{"host":{"arch":"arm64"},"store":{"graphDriverName":"x"}}`: "arm64",
+	} {
+		docker := &fakeDocker{answer: func(args []string) (string, error) {
+			if strings.Join(args, " ") != "info --format {{json .}}" {
+				return "", fmt.Errorf("unexpected %v", args)
+			}
+			return answer, nil
+		}}
+		got, err := EngineArchitecture(context.Background(), docker)
+		if err != nil || got != want {
+			t.Errorf("%s: got %q, %v; want %q", answer, got, err, want)
+		}
+	}
+}
+
 func TestImageTagIsStable(t *testing.T) {
 	tag := ImageTag()
 	if len(tag) != 12 || tag != ImageTag() {
@@ -378,7 +400,7 @@ func (s *ProxySuite) TestEnsureFromScratch() {
 		commands,
 		"run -d --name devsy-ws-proxy --network container:devsy-ws-holder --user 101:101",
 	)
-	s.Contains(commands, "--tmpfs /run/credential-proxy:uid=101,gid=101,mode=0700")
+	s.Contains(commands, "--tmpfs /run/credential-proxy:mode=1777")
 	s.Contains(commands, "run --rm --network container:devsy-ws-holder --cap-add NET_ADMIN")
 	s.NotContains(commands, testBasic, "credentials only on stdin")
 
@@ -493,7 +515,9 @@ func (s *ProxySuite) newWorld(cfg *Config) *fakeDocker {
 	}
 	f.answer = func(args []string) (string, error) {
 		switch args[0] {
-		case "version", argImage:
+		case "info":
+			return `{"Architecture":"aarch64"}`, nil
+		case argImage:
 			return "arm64\n", nil
 		case argContainer:
 			name := args[len(args)-1]

@@ -51,6 +51,14 @@ func TestHasTerminalSecretEnvironmentMount(t *testing.T) {
 			want: true,
 		},
 		{
+			// Podman lists every tmpfs only here; Docker its --tmpfs mounts.
+			name: "tmpfs in HostConfig.Tmpfs",
+			details: &config.ContainerDetails{HostConfig: config.ContainerDetailsHostConfig{
+				Tmpfs: map[string]string{config.SecretsEnvDir + "/": "rw,noexec"},
+			}},
+			want: true,
+		},
+		{
 			name: "normalizes destination",
 			details: &config.ContainerDetails{Mounts: []config.ContainerMount{{
 				Type: driver.MountTypeTmpfs, Destination: config.SecretsEnvDir + "/",

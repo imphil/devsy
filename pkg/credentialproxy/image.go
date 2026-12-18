@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -70,16 +71,30 @@ func PublishedImage() string {
 	return "ghcr.io/" + strings.ToLower(owner) + "/" + ImageRepository + ":" + ImageTag()
 }
 
-// EngineArchitecture returns the Docker engine's architecture as a platform
-// suffix (amd64, arm64). The proxy containers always run natively, whatever
-// platform the dev container uses (an x86 dev container under emulation on
-// Apple Silicon still gets an arm64 proxy).
+// EngineArchitecture returns the engine's architecture as a platform suffix
+// (amd64, arm64). The proxy containers always run natively, whatever platform
+// the dev container uses (an x86 dev container under emulation on Apple
+// Silicon still gets an arm64 proxy).
+//
+// One query for Docker and Podman: Docker's info has Architecture (x86_64),
+// Podman's has host.arch (amd64); encoding/json matches the keys regardless
+// of case.
 func EngineArchitecture(ctx context.Context, docker Runner) (string, error) {
-	out, err := docker.Run(ctx, []string{"version", argFormat, "{{.Server.Arch}}"}, nil)
+	out, err := docker.Run(ctx, []string{"info", argFormat, "{{json .}}"}, nil)
 	if err != nil {
-		return "", fmt.Errorf("docker engine architecture: %w", err)
+		return "", fmt.Errorf("engine architecture: %w", err)
 	}
-	arch := strings.TrimSpace(out)
+	var info struct {
+		Architecture string
+		Host         struct{ Arch string }
+	}
+	if err := json.Unmarshal([]byte(out), &info); err != nil {
+		return "", fmt.Errorf("engine architecture: %w", err)
+	}
+	arch := info.Host.Arch
+	if arch == "" {
+		arch = info.Architecture
+	}
 	switch arch {
 	case "x86_64":
 		arch = "amd64"
@@ -87,7 +102,7 @@ func EngineArchitecture(ctx context.Context, docker Runner) (string, error) {
 		arch = "arm64"
 	}
 	if arch == "" {
-		return "", fmt.Errorf("docker engine architecture: empty answer")
+		return "", fmt.Errorf("engine architecture: empty answer")
 	}
 	return arch, nil
 }
