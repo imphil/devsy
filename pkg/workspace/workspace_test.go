@@ -65,29 +65,53 @@ func TestValidateID_InvalidCharsCheckedBeforeLength(t *testing.T) {
 
 func TestApplyCloneIntoVolume(t *testing.T) {
 	const testGitRepo = "https://github.com/devsy-org/devsy"
+	local := providerpkg.ProviderAgentConfig{Local: config.BoolTrue}
 
 	cases := []struct {
-		name         string
-		gitRepo      string
-		providerName string
-		wantErr      string
+		name     string
+		gitRepo  string
+		provider providerpkg.ProviderConfig
+		wantErr  string
 	}{
 		{
-			name:         "git source with docker provider succeeds",
-			gitRepo:      testGitRepo,
-			providerName: "docker",
+			name:     "git source with docker provider succeeds",
+			gitRepo:  testGitRepo,
+			provider: providerpkg.ProviderConfig{Name: DefaultDockerCommand, Agent: local},
 		},
 		{
-			name:         "non-git source rejected",
-			gitRepo:      "",
-			providerName: "docker",
-			wantErr:      "git repository",
+			name:    "git source with podman provider succeeds",
+			gitRepo: testGitRepo,
+			provider: providerpkg.ProviderConfig{
+				Name: testPodmanProvider,
+				Agent: providerpkg.ProviderAgentConfig{
+					Local:  config.BoolTrue,
+					Docker: providerpkg.ProviderDockerDriverConfig{Runtime: testPodmanProvider},
+				},
+			},
 		},
 		{
-			name:         "non-docker provider rejected",
-			gitRepo:      testGitRepo,
-			providerName: "kubernetes",
-			wantErr:      "docker provider",
+			name:     "non-git source rejected",
+			gitRepo:  "",
+			provider: providerpkg.ProviderConfig{Name: DefaultDockerCommand, Agent: local},
+			wantErr:  "git repository",
+		},
+		{
+			name:    "other driver rejected",
+			gitRepo: testGitRepo,
+			provider: providerpkg.ProviderConfig{
+				Name: "kubernetes",
+				Agent: providerpkg.ProviderAgentConfig{
+					Local:  config.BoolTrue,
+					Driver: "kubernetes",
+				},
+			},
+			wantErr: "docker and podman providers",
+		},
+		{
+			name:     "remote docker driver rejected",
+			gitRepo:  testGitRepo,
+			provider: providerpkg.ProviderConfig{Name: "remote"},
+			wantErr:  "docker and podman providers",
 		},
 	}
 
@@ -96,7 +120,7 @@ func TestApplyCloneIntoVolume(t *testing.T) {
 			ws := &providerpkg.Workspace{
 				Source: providerpkg.WorkspaceSource{GitRepository: tc.gitRepo},
 			}
-			p := &ProviderWithOptions{Config: &providerpkg.ProviderConfig{Name: tc.providerName}}
+			p := &ProviderWithOptions{Config: &tc.provider}
 
 			err := applyCloneIntoVolume(p, ws)
 

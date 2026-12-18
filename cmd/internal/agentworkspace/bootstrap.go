@@ -25,6 +25,7 @@ import (
 	"github.com/devsy-org/devsy/pkg/devcontainer"
 	config2 "github.com/devsy-org/devsy/pkg/devcontainer/config"
 	"github.com/devsy-org/devsy/pkg/devcontainer/sshtunnel"
+	dockerpkg "github.com/devsy-org/devsy/pkg/docker"
 	"github.com/devsy-org/devsy/pkg/log"
 	"github.com/devsy-org/devsy/pkg/provider"
 	"github.com/devsy-org/devsy/pkg/status"
@@ -91,7 +92,7 @@ func (cmd *UpCmd) runInBootstrapContainer(
 	if workspaceInfo.Agent.Driver != provider.DockerDriver &&
 		workspaceInfo.Agent.Driver != "" {
 		return nil, fmt.Errorf(
-			"clone-into-volume is only supported with the docker provider, got driver %q",
+			"clone-into-volume needs the docker driver, got %q",
 			workspaceInfo.Agent.Driver,
 		)
 	}
@@ -100,6 +101,11 @@ func (cmd *UpCmd) runInBootstrapContainer(
 	dockerCmd := "docker"
 	if workspaceInfo.Agent.Docker.Path != "" {
 		dockerCmd = workspaceInfo.Agent.Docker.Path
+	}
+
+	engine, err := resolveBootstrapEngine(ctx, workspaceInfo, dockerCmd, env)
+	if err != nil {
+		return nil, err
 	}
 
 	volumeName := workspaceInfo.Workspace.ContentVolumeName
@@ -119,7 +125,9 @@ func (cmd *UpCmd) runInBootstrapContainer(
 		Step:  bootstrapPrepareStep,
 	}, func(ctx context.Context) error {
 		proxy := workspaceInfo.CLIOptions.CredentialProxy
-		id, err := prepareBootstrapContainer(ctx, reporter, dockerCmd, env, volumeName, proxy)
+		id, err := prepareBootstrapContainer(ctx, reporter, dockerCmd, env, bootstrapContainerSpec{
+			volumeName: volumeName, proxy: proxy, engine: engine,
+		})
 		containerID = id
 		if err != nil {
 			return err
@@ -188,6 +196,7 @@ func (cmd *UpCmd) runInBootstrapContainer(
 		setupLogOptions:       hop.Options(),
 		setupParentProducerID: run.ProducerID(),
 		dockerCmd:             dockerCmd,
+		engine:                engine,
 		dockerEnv:             env,
 		containerID:           containerID,
 		mountSubpath:          subpath,
@@ -328,15 +337,16 @@ func lastLines(text string, n int) string {
 }
 
 // prepareBootstrapContainer creates the content volume and starts the
-// bootstrap container on it, returning the container ID.
+// bootstrap container on it (spec without its name), returning the
+// container ID.
 func prepareBootstrapContainer(
 	ctx context.Context,
 	reporter status.Reporter,
 	dockerCmd string,
 	env []string,
-	volumeName string,
-	proxy *provider.CredentialProxy,
+	spec bootstrapContainerSpec,
 ) (string, error) {
+	volumeName := spec.volumeName
 	localDelivery := &delivery.LocalDockerDelivery{DockerCommand: dockerCmd, Environment: env}
 	// The content volume is shared by every workspace of the same repository,
 	// so it carries no workspace ID: per-workspace label cleanup must never
@@ -356,9 +366,8 @@ func prepareBootstrapContainer(
 	// best-effort cleanup of a leftover container from a previous failed attempt
 	_ = dockerRun(ctx, dockerCmd, env, []string{"rm", "-f", name}, nil, io.Discard, io.Discard)
 
-	containerID, err := startBootstrapContainer(ctx, dockerCmd, env, bootstrapContainerSpec{
-		name: name, volumeName: volumeName, proxy: proxy,
-	})
+	spec.name = name
+	containerID, err := startBootstrapContainer(ctx, dockerCmd, env, spec)
 	if err != nil {
 		// It may have started even though its ID could not be read.
 		_ = dockerRun(
@@ -380,6 +389,8 @@ type bootstrapContainerSpec struct {
 	volumeName string
 	// proxy is the workspace's credential proxy, nil without one.
 	proxy *provider.CredentialProxy
+	// engine connects the container to the engine.
+	engine bootstrapEngine
 }
 
 func startBootstrapContainer(
@@ -401,7 +412,7 @@ func startBootstrapContainer(
 		// everything the dev container does later.
 		args = append(args, spec.proxy.JoinArgs()...)
 	}
-	args = append(args, dockerConnectionArgs(env)...)
+	args = append(args, spec.engine.runArgs...)
 	args = append(args, "--entrypoint", "sleep", bootstrapImage(), "infinity")
 	// stderr stays separate: when the image is not present yet, docker run
 	// reports the pull there ("Unable to find image ... locally", progress),
@@ -475,6 +486,79 @@ func parseContainerID(output string) (string, error) {
 }
 
 var containerIDPattern = regexp.MustCompile(`^[0-9a-f]{12,64}$`)
+
+// podmanSocketTarget is where the bootstrap container finds Podman's API
+// socket.
+const podmanSocketTarget = "/run/podman/podman.sock"
+
+// bootstrapEngine is how the bootstrap container, and the nested agent in it,
+// reach the engine this process uses.
+type bootstrapEngine struct {
+	// runArgs connect the bootstrap container to the engine.
+	runArgs []string
+	// podman: the nested agent uses podman-remote through Podman's API
+	// socket instead of this process's CLI and environment.
+	podman bool
+}
+
+// resolveBootstrapEngine connects Docker through its socket or DOCKER_HOST
+// (dockerConnectionArgs). Podman's CLI on this computer can't run inside the
+// container, and its engine may run in a machine: the container gets the
+// engine's API socket (its path as the engine sees it, which inside a Podman
+// machine is the machine's) and podman-remote.
+func resolveBootstrapEngine(
+	ctx context.Context,
+	info *provider.AgentWorkspaceInfo,
+	dockerCmd string,
+	env []string,
+) (bootstrapEngine, error) {
+	runtime, err := dockerpkg.RuntimeFromName(info.Agent.Docker.Runtime)
+	if err != nil {
+		return bootstrapEngine{}, err
+	}
+	if info.Agent.Docker.Runtime == "" {
+		runtime = dockerpkg.DetectRuntime(dockerCmd)
+	}
+	if runtime.Name() != dockerpkg.RuntimePodman {
+		return bootstrapEngine{runArgs: dockerConnectionArgs(env)}, nil
+	}
+	var out, stderr bytes.Buffer
+	if err := dockerRun(
+		ctx, dockerCmd, env,
+		[]string{"info", "--format", "{{.Host.RemoteSocket.Path}}"},
+		nil, &out, &stderr,
+	); err != nil {
+		return bootstrapEngine{}, fmt.Errorf(
+			"podman's API socket: %s: %w", strings.TrimSpace(stderr.String()), err,
+		)
+	}
+	socket := strings.TrimPrefix(strings.TrimSpace(out.String()), "unix://")
+	if socket == "" {
+		return bootstrapEngine{}, fmt.Errorf("podman reports no API socket")
+	}
+	return bootstrapEngine{
+		runArgs: []string{
+			"--mount", "type=bind,source=" + socket + ",target=" + podmanSocketTarget,
+			// SELinux (Fedora CoreOS in a machine) keeps containers off the socket.
+			"--security-opt", "label=disable",
+		},
+		podman: true,
+	}, nil
+}
+
+// applyToNested points the nested agent at the engine from inside the
+// bootstrap container.
+func (e bootstrapEngine) applyToNested(nested *provider.AgentWorkspaceInfo) {
+	if !e.podman {
+		return
+	}
+	nested.Agent.Docker.Path = "podman-remote"
+	nested.Agent.Docker.Runtime = string(dockerpkg.RuntimePodman)
+	nested.Agent.Docker.Elevation = ""
+	nested.Agent.Docker.Env = map[string]string{
+		"CONTAINER_HOST": "unix://" + podmanSocketTarget,
+	}
+}
 
 // dockerConnectionArgs returns the docker run flags that give the bootstrap
 // container access to the same docker daemon this process itself talks to,
@@ -593,6 +677,7 @@ type runNestedWorkspaceUpParams struct {
 	secretsMount  []string
 	dockerCmd     string
 	dockerEnv     []string
+	engine        bootstrapEngine
 	containerID   string
 	mountSubpath  string
 	debug         bool
@@ -623,6 +708,7 @@ func runNestedWorkspaceUp(
 	nested.ContentFolder = bootstrapMountTarget + "/" + p.mountSubpath
 	nested.ContentVolumeMounted = true
 	nested.ContentVolumeSubpath = p.mountSubpath
+	p.engine.applyToNested(nested)
 
 	marshalled, err := json.Marshal(nested)
 	if err != nil {

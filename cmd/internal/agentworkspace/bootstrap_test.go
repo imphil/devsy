@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"maps"
 	"os"
 	"regexp"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/devsy-org/devsy/pkg/agent/tunnel"
 	"github.com/devsy-org/devsy/pkg/agent/tunnelserver"
+	"github.com/devsy-org/devsy/pkg/provider"
 	"github.com/devsy-org/devsy/pkg/status"
 )
 
@@ -109,10 +111,54 @@ func TestPublishedBootstrapImage(t *testing.T) {
 		t.Fatalf("tag %s, want %s", bootstrapImageTag(), tag)
 	}
 	image := publishedBootstrapImage()
-	if !regexp.MustCompile(`^ghcr\.io/[a-z0-9-]+/devsy-volume-bootstrap:[0-9a-f]{12}$`).MatchString(image) {
+	if !regexp.MustCompile(`^ghcr\.io/[a-z0-9-]+/devsy-volume-bootstrap:[0-9a-f]{12}$`).
+		MatchString(image) {
 		t.Fatalf("unexpected published image %q", image)
 	}
 	if !strings.HasSuffix(image, ":"+tag) {
 		t.Fatalf("published image %q does not carry tag %s", image, tag)
+	}
+}
+
+// Podman's engine socket, as the engine reports it, goes into the container,
+// and the nested agent uses podman-remote with it.
+func TestResolveBootstrapEnginePodman(t *testing.T) {
+	podman := t.TempDir() + "/podman"
+	script := "#!/bin/sh\necho unix:///run/user/501/podman/podman.sock\n"
+	//nolint:gosec // test script needs the exec bit
+	if err := os.WriteFile(podman, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	info := &provider.AgentWorkspaceInfo{}
+	info.Agent.Docker.Runtime = "podman"
+	engine, err := resolveBootstrapEngine(context.Background(), info, podman, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "--mount type=bind,source=/run/user/501/podman/podman.sock," +
+		"target=/run/podman/podman.sock --security-opt label=disable"
+	if got := strings.Join(engine.runArgs, " "); got != want {
+		t.Errorf("run args = %q, want %q", got, want)
+	}
+
+	nested := &provider.AgentWorkspaceInfo{}
+	nested.Agent.Docker.Path = `C:\Program Files\RedHat\Podman\podman.exe`
+	nested.Agent.Docker.Env = map[string]string{"DOCKER_HOST": "npipe://x"}
+	engine.applyToNested(nested)
+	wantEnv := map[string]string{"CONTAINER_HOST": "unix:///run/podman/podman.sock"}
+	if nested.Agent.Docker.Path != "podman-remote" ||
+		!maps.Equal(nested.Agent.Docker.Env, wantEnv) {
+		t.Errorf("nested agent: %+v", nested.Agent.Docker)
+	}
+}
+
+// Docker keeps its socket, and the nested agent its CLI.
+func TestResolveBootstrapEngineDocker(t *testing.T) {
+	info := &provider.AgentWorkspaceInfo{}
+	info.Agent.Docker.Runtime = "docker"
+	engine, err := resolveBootstrapEngine(context.Background(), info, "docker", nil)
+	if err != nil || engine.podman ||
+		!strings.Contains(strings.Join(engine.runArgs, " "), "/var/run/docker.sock") {
+		t.Errorf("docker: %+v, %v", engine, err)
 	}
 }

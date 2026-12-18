@@ -663,10 +663,9 @@ func resolveWorkspaceConfig(
 }
 
 // applyCloneIntoVolume validates and persists a --clone-into-volume request
-// onto a newly-created workspace. It requires a git source and the docker
-// provider, matching cmd/workspace/up.checkExtraDevContainerProvider's style
-// of checking the literal provider name (podman is not extended to in this
-// pass). ContentVolumeName is computed once here, at creation time, and
+// onto a newly-created workspace. It requires a git source and a provider
+// that runs containers on this computer with the docker driver (docker,
+// podman). ContentVolumeName is computed once here, at creation time, and
 // persisted, so later commands (stop, delete, ...) that only have the saved
 // Workspace to go on never need to re-derive it.
 func applyCloneIntoVolume(provider *ProviderWithOptions, workspace *providerpkg.Workspace) error {
@@ -676,9 +675,9 @@ func applyCloneIntoVolume(provider *ProviderWithOptions, workspace *providerpkg.
 			names.Flag(names.CloneIntoVolume),
 		)
 	}
-	if provider.Config.Name != "docker" {
+	if agent := provider.Config.Agent; !agent.IsDockerDriver() || agent.Local != config.BoolTrue {
 		return fmt.Errorf(
-			"%s is only supported with the docker provider, got %q",
+			"%s is only supported with the docker and podman providers, got %q",
 			names.Flag(names.CloneIntoVolume), provider.Config.Name,
 		)
 	}
