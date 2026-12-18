@@ -539,13 +539,54 @@ func TestStartPodmanMachine_SelfInflictedTimeoutIsDistinguishable(t *testing.T) 
 	t.Cleanup(func() { podmanMachineStartTimeout = original })
 
 	bin := writeScript(t, t.TempDir(), "docker-fake", `#!/bin/sh
-sleep 5
+case "$2" in
+  list) echo "podman-machine-default*" ;;
+  *) sleep 5 ;;
+esac
 `)
 	h := &DockerHelper{DockerCommand: bin}
 	err := h.StartPodmanMachine(context.Background())
 
 	require.Error(t, err)
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
+// Devsy starts the machine behind CONTAINER_CONNECTION, never another one.
+func TestStartPodmanMachine_StartsTheMachineOfTheConnection(t *testing.T) {
+	dir := t.TempDir()
+	bin := writeScript(t, dir, "podman-fake", `#!/bin/sh
+case "$2" in
+  list) printf 'podman-machine-default*\nsilicon-harbor\n' ;;
+  start) echo "$@" >>"$(dirname "$0")/started" ;;
+esac
+`)
+	started := func() string {
+		data, _ := os.ReadFile(filepath.Join(dir, "started")) //nolint:gosec // the test's temp dir
+		_ = os.Remove(filepath.Join(dir, "started"))
+		return strings.TrimSpace(string(data))
+	}
+	for connection, want := range map[string]string{
+		"":                    "machine start",
+		"silicon-harbor":      "machine start silicon-harbor",
+		"silicon-harbor-root": "machine start silicon-harbor",
+	} {
+		h := &DockerHelper{
+			DockerCommand: bin,
+			Environment:   []string{"CONTAINER_CONNECTION=" + connection},
+		}
+		require.NoError(t, h.StartPodmanMachine(context.Background()), connection)
+		assert.Equal(t, want, started(), connection)
+	}
+
+	h := &DockerHelper{
+		DockerCommand: bin,
+		Environment:   []string{"CONTAINER_CONNECTION=remote-server"},
+	}
+	exists, err := h.PodmanMachineExists(context.Background())
+	require.NoError(t, err)
+	assert.False(t, exists, "a connection that is no machine's")
+	require.Error(t, h.StartPodmanMachine(context.Background()))
+	assert.Empty(t, started(), "the default machine stays stopped")
 }
 
 func TestWaitContainerRunning_PreservesDeadlineExceededWithInspectError(t *testing.T) {

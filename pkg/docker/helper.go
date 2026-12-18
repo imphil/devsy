@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -265,35 +266,52 @@ func (r *DockerHelper) CheckRuntimeHealth(ctx context.Context) error {
 	return nil
 }
 
-// StartPodmanMachine starts the default Podman machine, which must already exist.
+// StartPodmanMachine starts the Podman machine of the active connection
+// (see podmanMachine), which must already exist.
 func (r *DockerHelper) StartPodmanMachine(ctx context.Context) error {
+	name, ok, err := r.podmanMachine(ctx)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("no podman machine to start")
+	}
 	cctx, cancel := context.WithTimeout(ctx, podmanMachineStartTimeout)
 	defer cancel()
 
-	return runCmdCombined(cctx, r.buildCmd(cctx, "machine", "start"))
-}
-
-// PodmanMachineExists reports whether a Podman machine exists.
-func (r *DockerHelper) PodmanMachineExists(ctx context.Context) (bool, error) {
-	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-
-	out, err := r.buildCmd(cctx, "machine", "list", "--format", "{{.Name}}").Output()
-	if err != nil {
-		return false, err
+	args := []string{"machine", "start"}
+	if name != "" {
+		args = append(args, name)
 	}
-	return anyPodmanMachine(out), nil
+	return runCmdCombined(cctx, r.buildCmd(cctx, args...))
 }
 
-// anyPodmanMachine reports whether `podman machine list --format {{.Name}}`
-// output names at least one machine.
-func anyPodmanMachine(stdout []byte) bool {
+// PodmanMachineExists reports whether the Podman machine of the active
+// connection exists (see podmanMachine).
+func (r *DockerHelper) PodmanMachineExists(ctx context.Context) (bool, error) {
+	_, ok, err := r.podmanMachine(ctx)
+	return ok, err
+}
+
+// machineForConnection finds connection's machine in the output of
+// `podman machine list --format {{.Name}}` (the default machine carries a
+// "*"); see podmanMachine.
+func machineForConnection(stdout []byte, connection string) (string, bool) {
+	var names []string
 	for line := range strings.SplitSeq(string(stdout), "\n") {
-		if strings.TrimSpace(line) != "" {
-			return true
+		if name := strings.TrimSuffix(strings.TrimSpace(line), "*"); name != "" {
+			names = append(names, name)
 		}
 	}
-	return false
+	if connection == "" {
+		return "", len(names) > 0
+	}
+	for _, candidate := range []string{connection, strings.TrimSuffix(connection, "-root")} {
+		if slices.Contains(names, candidate) {
+			return candidate, true
+		}
+	}
+	return "", false
 }
 
 // StartRootlessPodmanSocket starts the podman.socket systemd unit for rootless
@@ -1061,4 +1079,25 @@ func (r *DockerHelper) runtimeDiagnosticsDocker(ctx context.Context, diag map[st
 func PrepareForGroupCancellation(cmd *exec.Cmd) {
 	setProcessGroupAttrs(cmd)
 	cmd.Cancel = func() error { return killProcessGroup(cmd) }
+}
+
+// podmanMachine returns the machine behind the active connection. With
+// CONTAINER_CONNECTION set, that is the machine whose connection it names
+// ("<machine>" or "<machine>-root"); ok is false when it names no machine,
+// so Devsy never starts another one. Without it, name is empty (Podman's
+// default machine) and ok tells whether any machine exists.
+func (r *DockerHelper) podmanMachine(ctx context.Context) (name string, ok bool, err error) {
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	out, err := r.buildCmd(cctx, "machine", "list", "--format", "{{.Name}}").Output()
+	if err != nil {
+		return "", false, err
+	}
+	connection := resolveEnvValue(r.Environment, "CONTAINER_CONNECTION")
+	if connection == envUnset {
+		connection = ""
+	}
+	name, ok = machineForConnection(out, connection)
+	return name, ok, nil
 }
