@@ -186,3 +186,22 @@ func TestClassifyDockerDaemonUnreachable(t *testing.T) {
 		t.Fatalf("unexpected actionable error: %+v", got)
 	}
 }
+
+// Podman's own texts, and Devsy's preflight for a machine that is missing.
+func TestClassifyPodmanUnreachable(t *testing.T) {
+	for _, message := range []string{
+		"Cannot connect to Podman. Please verify your connection to the Linux system using " +
+			"`podman system connection list`, or try `podman machine init` and " +
+			"`podman machine start` to manage a new Linux VM\nError: unable to connect to " +
+			"Podman socket: Get \"http://d/v6.2.1/libpod/_ping\": dial unix " +
+			"/run/user/1000/podman/podman.sock: connect: no such file or directory",
+		"exit status 125: podman machine is not running",
+		`Error: read cli flags: connection "silicon-harbor" not found`,
+	} {
+		got := Classify(stderrs.New(message))
+		if got.Code != CodeDockerDaemonUnreachable || got.Message != "Podman is unavailable." ||
+			got.Hint == "" {
+			t.Errorf("%q: unexpected actionable error: %+v", message, got)
+		}
+	}
+}

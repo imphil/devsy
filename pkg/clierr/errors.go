@@ -17,6 +17,7 @@ type Code string
 
 const (
 	dockerDaemonUnavailableMessage      = "Docker daemon is unavailable."
+	podmanUnavailableMessage            = "Podman is unavailable."
 	CodeRateLimited                Code = "RATE_LIMITED"
 	CodePanic                      Code = "PANIC"
 	CodeUnknown                    Code = "UNKNOWN"
@@ -190,18 +191,31 @@ func classifyContextError(err error) *CLIError {
 	return nil
 }
 
+// classifyDockerDaemonError gives an unreachable engine one code, Docker's
+// or Podman's (a stopped machine, a missing socket or connection).
 func classifyDockerDaemonError(err error) *CLIError {
 	message := strings.ToLower(err.Error())
-	if !strings.Contains(message, "cannot connect to the docker daemon") &&
-		!strings.Contains(message, "is the docker daemon running") {
-		return nil
+	switch {
+	case strings.Contains(message, "cannot connect to the docker daemon"),
+		strings.Contains(message, "is the docker daemon running"):
+		return &CLIError{
+			Code:    CodeDockerDaemonUnreachable,
+			Message: dockerDaemonUnavailableMessage,
+			Hint:    "Start the Docker daemon for the selected context and retry.",
+			wrapped: err,
+		}
+	case strings.Contains(message, "cannot connect to podman"),
+		strings.Contains(message, "unable to connect to podman socket"),
+		strings.Contains(message, "podman machine is not running"),
+		strings.Contains(message, "read cli flags: connection"):
+		return &CLIError{
+			Code:    CodeDockerDaemonUnreachable,
+			Message: podmanUnavailableMessage,
+			Hint:    "Start the Podman machine or the podman.socket service and retry.",
+			wrapped: err,
+		}
 	}
-	return &CLIError{
-		Code:    CodeDockerDaemonUnreachable,
-		Message: dockerDaemonUnavailableMessage,
-		Hint:    "Start the Docker daemon for the selected context and retry.",
-		wrapped: err,
-	}
+	return nil
 }
 
 func classifySecretError(err error) *CLIError {
