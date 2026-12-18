@@ -466,10 +466,22 @@ func (d *dockerDriver) addKeepIdArgs(
 	}
 
 	remoteUser := d.getRemoteUser(options, parsedConfig)
-	if remoteUser != rootUser && remoteUser != "0" && os.Getuid() != 0 {
+	if remoteUser != rootUser && remoteUser != "0" && d.engineRootless() {
 		args = append(args, "--userns=keep-id")
 	}
 	return args
+}
+
+// engineRootless reports whether Podman runs rootless: keep-id maps the user
+// that runs the engine, so that decides, not who runs Devsy. Devsy runs as
+// root inside the volume-clone container while the engine is rootless, and as
+// a regular user with a rootful Podman machine. Without an answer it falls
+// back to Devsy's own user.
+func (d *dockerDriver) engineRootless() bool {
+	if rootless, ok := d.Docker.RootlessPodman(context.Background()); ok {
+		return rootless
+	}
+	return os.Getuid() != 0
 }
 
 func (d *dockerDriver) hasIdMapping(

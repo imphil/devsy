@@ -3,6 +3,7 @@ package docker
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/devsy-org/devsy/pkg/devcontainer/config"
@@ -356,6 +357,30 @@ func (s *DockerDriverTestSuite) TestRunArgsBuilderSharesUserNamespaceWithCredent
 	s.Contains(joined, "--init --network container:devsy-ws-holder "+
 		"--userns container:devsy-ws-holder --uts container:devsy-ws-holder")
 	s.NotContains(joined, "keep-id")
+}
+
+// keep-id follows whether the engine is rootless, not Devsy's own user: a
+// rootful engine gets none, and without an answer Devsy's user decides.
+func (s *DockerDriverTestSuite) TestKeepIDFollowsTheEngine() {
+	rt, err := docker.RuntimeFromName(string(docker.RuntimePodman))
+	s.Require().NoError(err)
+	for answer, want := range map[string]bool{
+		"echo true":  true,
+		"echo false": false,
+		"exit 1":     os.Getuid() != 0,
+	} {
+		bin := filepath.Join(s.T().TempDir(), "podman")
+		//nolint:gosec // test script needs the exec bit
+		s.Require().NoError(os.WriteFile(bin, []byte("#!/bin/sh\n"+answer+"\n"), 0o755))
+		s.driver.Docker = &docker.DockerHelper{DockerCommand: bin, Runtime: rt}
+		args := s.driver.getPodmanArgs(
+			&driver.RunOptions{Image: "alpine", User: "dev"},
+			&config.DevContainerConfig{
+				DevContainerConfigBase: config.DevContainerConfigBase{RemoteUser: "dev"},
+			},
+		)
+		s.Equal(want, slices.Contains(args, "--userns=keep-id"), answer)
+	}
 }
 
 func (s *DockerDriverTestSuite) TestRunArgsBuilderIgnoresAppPortWithCredentialProxy() {
